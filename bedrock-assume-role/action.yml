@@ -1,0 +1,73 @@
+name: "Bedrock Assume Role"
+description: "Resolves the repository's 'team' custom property, then assumes an AWS role for Amazon Bedrock via GitHub OIDC with that team attached as a dynamic session tag (Team=<value>) for cost attribution. Fails if the team property is unset."
+author: "shopware AG"
+branding:
+  color: "blue"
+  icon: "key"
+
+inputs:
+  bootstrap-role-arn:
+    description: "ARN of the narrow bootstrap role assumed directly via GitHub OIDC. Its trust policy must accept this repo's OIDC token; its permissions must grant only sts:AssumeRole and sts:TagSession on role-arn — nothing else. AWS has no request-level way to tag a session during OIDC/web-identity assumption, so this role exists purely to get off that path and onto plain role chaining, where custom-tags is allowed."
+    required: true
+  role-arn:
+    description: "ARN of the Bedrock-permissioned role to assume via role chaining, tagged with the resolved team for cost attribution."
+    required: true
+  aws-region:
+    description: "AWS region for both role assumptions."
+    required: true
+
+runs:
+  using: "composite"
+  steps:
+    - name: Resolve owning team
+      id: team
+      shell: bash
+      env:
+        CONTEXT_TEAM: "${{ github.event.repository.custom_properties.team }}"
+      run: |
+        TEAM="${CONTEXT_TEAM:-}"
+
+        if [[ -z "$TEAM" ]]; then
+          # schedule-triggered runs (and some others) don't populate
+          # event.repository.custom_properties — fall back to reading the
+          # same org custom property straight out of the OIDC token's
+          # repo_property_team claim.
+          if [[ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" || -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]]; then
+            echo "::error::No team in the event context and no OIDC token available to fall back to. Grant id-token: write." >&2
+            exit 1
+          fi
+
+          RAW_TOKEN="$(curl -sS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" | jq -r .value)"
+
+          PAYLOAD="$(echo "$RAW_TOKEN" | cut -d. -f2)"
+          PAYLOAD="${PAYLOAD//-/+}"
+          PAYLOAD="${PAYLOAD//_//}"
+          case $(( ${#PAYLOAD} % 4 )) in
+            2) PAYLOAD="${PAYLOAD}==" ;;
+            3) PAYLOAD="${PAYLOAD}=" ;;
+          esac
+
+          TEAM="$(echo "$PAYLOAD" | base64 -d 2>/dev/null | jq -r '.repo_property_team // ""')"
+        fi
+
+        if [[ -z "$TEAM" ]]; then
+          echo "::error::This repository has no 'team' custom property set — refusing to assume a Bedrock role with no cost attribution. Set the org custom property on this repo first." >&2
+          exit 1
+        fi
+
+        echo "team=${TEAM}" >> "$GITHUB_OUTPUT"
+
+    - name: Assume bootstrap role via OIDC
+      uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+      with:
+        role-to-assume: "${{ inputs.bootstrap-role-arn }}"
+        aws-region: "${{ inputs.aws-region }}"
+
+    - name: Assume Bedrock role with Team session tag
+      uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+      with:
+        role-to-assume: "${{ inputs.role-arn }}"
+        role-chaining: true
+        aws-region: "${{ inputs.aws-region }}"
+        custom-tags: "{\"Team\": \"${{ steps.team.outputs.team }}\"}"
