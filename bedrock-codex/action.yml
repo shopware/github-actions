@@ -1,0 +1,38 @@
+name: "Bedrock Config for Codex"
+description: "Writes the ~/.codex/config.toml entries Codex needs to select a model on Amazon Bedrock Runtime (cross-region inference). Assumes the calling workflow already holds ambient AWS credentials (e.g. via aws-actions/configure-aws-credentials) — this action does not assume a role itself."
+author: "shopware AG"
+branding:
+  color: "blue"
+  icon: "key"
+
+inputs:
+  model:
+    description: "Codex model id on Bedrock Runtime, e.g. 'global.openai.gpt-6-sol'. No default — pin it explicitly to the model your account has access to."
+    required: true
+
+runs:
+  using: "composite"
+  steps:
+    - name: Write Codex Bedrock config
+      shell: bash
+      env:
+        INPUT_MODEL: "${{ inputs.model }}"
+      run: |
+        if [[ -z "${AWS_ACCESS_KEY_ID:-}" && -z "${AWS_BEARER_TOKEN_BEDROCK:-}" ]]; then
+          echo "::error::No ambient AWS credentials found. Run aws-actions/configure-aws-credentials (or export AWS_BEARER_TOKEN_BEDROCK) before this action." >&2
+          exit 1
+        fi
+
+        CODEX_CONFIG_DIR="${CODEX_HOME:-$HOME/.codex}"
+        CODEX_CONFIG_FILE="$CODEX_CONFIG_DIR/config.toml"
+
+        if [[ -f "$CODEX_CONFIG_FILE" ]]; then
+          echo "::error::$CODEX_CONFIG_FILE already exists. This action only writes a fresh config.toml — it won't risk corrupting one a previous step created. Run it before any other step that writes Codex config, or set model_provider/model in that file yourself." >&2
+          exit 1
+        fi
+
+        mkdir -p "$CODEX_CONFIG_DIR"
+        cat > "$CODEX_CONFIG_FILE" <<EOF
+        model_provider = "amazon-bedrock-runtime"
+        model = "${INPUT_MODEL}"
+        EOF
