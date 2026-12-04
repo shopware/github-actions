@@ -1,5 +1,5 @@
 name: "Bedrock Config for Codex"
-description: "Writes the ~/.codex/config.toml entries Codex needs to select a model on Amazon Bedrock. Assumes the calling workflow already holds ambient AWS credentials (e.g. via aws-actions/configure-aws-credentials) — this action does not assume a role itself."
+description: "Writes the ~/.codex/config.toml entries Codex needs to select a model on Amazon Bedrock Runtime (cross-region inference). Assumes the calling workflow already holds ambient AWS credentials (e.g. via aws-actions/configure-aws-credentials) — this action does not assume a role itself."
 author: "shopware AG"
 branding:
   color: "blue"
@@ -7,12 +7,8 @@ branding:
 
 inputs:
   model:
-    description: "Codex model id understood by the chosen provider, e.g. 'global.openai.gpt-6-sol' (Runtime) or 'openai.gpt-6-sol' (Mantle). No default — pin it explicitly to the model your account has access to."
+    description: "Codex model id on Bedrock Runtime, e.g. 'global.openai.gpt-6-sol'. No default — pin it explicitly to the model your account has access to."
     required: true
-  model-provider:
-    description: "'amazon-bedrock-runtime' (cross-region inference, recommended) or 'amazon-bedrock' (Mantle, in-region)."
-    required: false
-    default: "amazon-bedrock-runtime"
 
 runs:
   using: "composite"
@@ -21,7 +17,6 @@ runs:
       shell: bash
       env:
         INPUT_MODEL: "${{ inputs.model }}"
-        INPUT_MODEL_PROVIDER: "${{ inputs.model-provider }}"
       run: |
         if [[ -z "${AWS_ACCESS_KEY_ID:-}" && -z "${AWS_BEARER_TOKEN_BEDROCK:-}" ]]; then
           echo "::error::No ambient AWS credentials found. Run aws-actions/configure-aws-credentials (or export AWS_BEARER_TOKEN_BEDROCK) before this action." >&2
@@ -38,6 +33,6 @@ runs:
 
         mkdir -p "$CODEX_CONFIG_DIR"
         cat > "$CODEX_CONFIG_FILE" <<EOF
-        model_provider = "${INPUT_MODEL_PROVIDER}"
+        model_provider = "amazon-bedrock-runtime"
         model = "${INPUT_MODEL}"
         EOF

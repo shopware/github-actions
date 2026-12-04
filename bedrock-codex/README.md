@@ -1,6 +1,6 @@
 # Bedrock Config for Codex
 
-Writes the `~/.codex/config.toml` entries [Codex](https://developers.openai.com/codex) needs to select a model on Amazon Bedrock. Codex picks its model through config, not environment variables, so this action writes a file rather than exporting vars.
+Writes the `~/.codex/config.toml` entries [Codex](https://developers.openai.com/codex) needs to select a model on Amazon Bedrock Runtime (cross-region inference) — not Mantle, Bedrock's other endpoint, which needs a different model-id format and its own IAM actions. Codex picks its model through config, not environment variables, so this action writes a file rather than exporting vars.
 
 This action does not assume an AWS role itself — it assumes the calling workflow already holds ambient AWS credentials, matching the [`ai-release-notes`](../ai-release-notes/) and [`bedrock-claude-code`](../bedrock-claude-code/) convention.
 
@@ -43,15 +43,16 @@ jobs:
 
 | Input | Required | Default | Description |
 |---|---|---|---|
-| `model` | **yes** | — | Codex model id understood by the chosen provider, e.g. `global.openai.gpt-6-sol` (Runtime) or `openai.gpt-6-sol` (Mantle). No default — pin it to a model your account actually has access to. |
-| `model-provider` | no | `"amazon-bedrock-runtime"` | `"amazon-bedrock-runtime"` (cross-region inference, recommended) or `"amazon-bedrock"` (Mantle, in-region) |
+| `model` | **yes** | — | Codex model id on Bedrock Runtime, e.g. `global.openai.gpt-6-sol`. No default — pin it to a model your account actually has access to. |
+
+Runtime only, not configurable to Mantle — add that back if a model is ever only available there (e.g. the "Daybreak" approved-customers-only variants).
 
 ## What it writes
 
 `${CODEX_HOME:-~/.codex}/config.toml`:
 
 ```toml
-model_provider = "<model-provider input>"
+model_provider = "amazon-bedrock-runtime"
 model = "<model input>"
 ```
 
