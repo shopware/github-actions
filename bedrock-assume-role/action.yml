@@ -40,18 +40,24 @@ runs:
             exit 1
           fi
 
+          # Guarded with `|| ...:=""` at each risky step: this shell runs
+          # with -eo pipefail, so an unguarded failure here (a token-endpoint
+          # hiccup, a malformed value) would abort the script with a raw jq
+          # parse error instead of reaching the clean "::error::" below.
           RAW_TOKEN="$(curl -sS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
-            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" | jq -r .value)"
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" | jq -r '.value // ""' 2>/dev/null)" || RAW_TOKEN=""
 
-          PAYLOAD="$(echo "$RAW_TOKEN" | cut -d. -f2)"
-          PAYLOAD="${PAYLOAD//-/+}"
-          PAYLOAD="${PAYLOAD//_//}"
-          case $(( ${#PAYLOAD} % 4 )) in
-            2) PAYLOAD="${PAYLOAD}==" ;;
-            3) PAYLOAD="${PAYLOAD}=" ;;
-          esac
+          if [[ -n "$RAW_TOKEN" ]]; then
+            PAYLOAD="$(echo "$RAW_TOKEN" | cut -d. -f2)"
+            PAYLOAD="${PAYLOAD//-/+}"
+            PAYLOAD="${PAYLOAD//_//}"
+            case $(( ${#PAYLOAD} % 4 )) in
+              2) PAYLOAD="${PAYLOAD}==" ;;
+              3) PAYLOAD="${PAYLOAD}=" ;;
+            esac
 
-          TEAM="$(echo "$PAYLOAD" | base64 -d 2>/dev/null | jq -r '.repo_property_team // ""')"
+            TEAM="$(echo "$PAYLOAD" | base64 -d 2>/dev/null | jq -r '.repo_property_team // ""' 2>/dev/null)" || TEAM=""
+          fi
         fi
 
         if [[ -z "$TEAM" ]]; then
