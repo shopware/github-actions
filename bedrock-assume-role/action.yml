@@ -59,6 +59,14 @@ runs:
           exit 1
         fi
 
+        # custom-tags below embeds this value into a JSON string by
+        # interpolation, not a JSON encoder — refuse anything that could
+        # break out of that string rather than risk malformed or injected tags.
+        if [[ "$TEAM" == *'"'* || "$TEAM" == *'\'* || "$TEAM" =~ [[:cntrl:]] ]]; then
+          echo "::error::The 'team' custom property value '${TEAM}' contains a quote, backslash, or control character and can't safely become a session tag. Fix the org custom property value." >&2
+          exit 1
+        fi
+
         echo "team=${TEAM}" >> "$GITHUB_OUTPUT"
 
     - name: Assume bootstrap role via OIDC

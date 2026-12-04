@@ -9,7 +9,7 @@ This action does not assume an AWS role itself — it assumes the calling workfl
 The calling workflow must:
 
 1. **Grant `id-token: write`** permission.
-2. **Assume an AWS role** that holds the inference profile(s) this job is allowed to invoke — via [`bedrock-assume-role`](../bedrock-assume-role/) for team-tagged attribution, or a plain `aws-actions/configure-aws-credentials` step when attribution doesn't matter.
+2. **Assume an AWS role via [`bedrock-assume-role`](../bedrock-assume-role/).** Every call needs to be attributable to a team for split billing — don't substitute a plain `aws-actions/configure-aws-credentials` step here, even temporarily. This action can't detect that bypass itself; the Bedrock role's trust policy is what has to refuse an untagged assumption (see `bedrock-assume-role`'s README).
 3. **Run this action before any other step writes `~/.codex/config.toml`** — it refuses to run if the file already exists, rather than risk merging into or clobbering hand-written config.
 4. **Run this action**, then any step that invokes `codex`.
 

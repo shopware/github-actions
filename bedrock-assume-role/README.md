@@ -12,7 +12,9 @@ So this action does the OIDC assumption into a narrow, unprivileged **bootstrap 
 
 **What this buys you:** one shared Bedrock role, used by repositories across many teams, with Bedrock cost still attributable per team — no per-team role to provision and maintain.
 
-**What this doesn't buy you:** cryptographic enforcement of the tag. The `Team` value comes from the repository's own `team` custom property — the same org-controlled property an IAM trust policy would condition on — so it isn't hand-typed free text, but nothing on the AWS side cross-checks the string this action sends against anything. If you need the tag itself to be unforgeable, that requires remapping the OIDC claim through an intermediary like Amazon Cognito Identity Pools, which this action does not do.
+**What this doesn't buy you:** cryptographic enforcement that the tag *value* is correct. The `Team` value comes from the repository's own `team` custom property — the same org-controlled property an IAM trust policy would condition on — so it isn't hand-typed free text, but nothing on the AWS side cross-checks the string this action sends against anything. If you need the tag value itself to be unforgeable, that requires remapping the OIDC claim through an intermediary like Amazon Cognito Identity Pools, which this action does not do.
+
+Enforcement that a tag *exists at all* is a separate, solvable problem: see the Bedrock role's trust-policy condition in Prerequisites below. Without it, this action's tagging is cooperative, not mandatory — a workflow could skip it and assume the Bedrock role directly.
 
 **Session duration:** role chaining caps the resulting session at AWS's standard chained-role limit. This is a non-issue for ordinary CI jobs; it matters for anything that runs long.
 
@@ -21,7 +23,7 @@ So this action does the OIDC assumption into a narrow, unprivileged **bootstrap 
 - Grant `id-token: write` permission.
 - Set the org custom property `team` on the calling repository — this action **fails the job** if it's empty, rather than tag a Bedrock request with nothing.
 - Provision the bootstrap role: trusts this repo's GitHub OIDC token, permissions limited to `sts:AssumeRole` and `sts:TagSession` on the Bedrock role — nothing else.
-- Provision the Bedrock role: trusts the bootstrap role as principal, permissions scoped to the specific Bedrock resources (inference profile / application inference profile ARNs) this job is allowed to invoke.
+- Provision the Bedrock role: trusts **only** the bootstrap role as principal (not GitHub's OIDC provider directly — if it also trusted OIDC, any caller could assume it straight through, skipping this action and its tag entirely), permissions scoped to the specific Bedrock resources this job is allowed to invoke, **and a trust-policy condition requiring the tag**: `"Condition": {"Null": {"aws:RequestTag/Team": "false"}}`. Without that condition, someone holding the bootstrap role's credentials could still call `sts:AssumeRole` on the Bedrock role without `custom-tags` and get an untagged session — restricting the trust principal stops a direct bypass, but only the condition stops an *un-tagged* chained one.
 
 `bootstrap-role-arn` and `role-arn` are org-wide constants, not per-repo configuration — there is exactly one of each, shared by every team (that's the entire point of the session-tag design: one role, many teams, attributed by tag). Both default to the ARNs below, so the common case needs no `with:` block at all — override only for migration or testing against a different account.
 
