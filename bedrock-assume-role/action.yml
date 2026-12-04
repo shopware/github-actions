@@ -7,11 +7,13 @@ branding:
 
 inputs:
   bootstrap-role-arn:
-    description: "ARN of the narrow bootstrap role assumed directly via GitHub OIDC. Its trust policy must accept this repo's OIDC token; its permissions must grant only sts:AssumeRole and sts:TagSession on role-arn — nothing else. AWS has no request-level way to tag a session during OIDC/web-identity assumption, so this role exists purely to get off that path and onto plain role chaining, where custom-tags is allowed. There is normally exactly one of these in the org — set it as an organization-level Actions variable, not a per-repo one."
-    required: true
+    description: "ARN of the narrow bootstrap role assumed directly via GitHub OIDC. Its trust policy must accept this repo's OIDC token; its permissions must grant only sts:AssumeRole and sts:TagSession on role-arn — nothing else. AWS has no request-level way to tag a session during OIDC/web-identity assumption, so this role exists purely to get off that path and onto plain role chaining, where custom-tags is allowed. ASSUMED default, not yet provisioned — see the PR checklist. One of these for the whole org; override only for migration or testing."
+    required: false
+    default: "arn:aws:iam::968359503715:role/ci-bedrock-bootstrap-role"
   role-arn:
-    description: "ARN of the Bedrock-permissioned role to assume via role chaining, tagged with the resolved team for cost attribution. The whole point of the session-tag design is that every team shares this one role — set it as an organization-level Actions variable too, not a per-repo one."
-    required: true
+    description: "ARN of the Bedrock-permissioned role to assume via role chaining, tagged with the resolved team for cost attribution. ASSUMED default, not yet provisioned — see the PR checklist. One of these for the whole org, shared by every team; override only for migration or testing."
+    required: false
+    default: "arn:aws:iam::968359503715:role/ci-bedrock-role"
   aws-region:
     description: "AWS region for both role assumptions."
     required: false

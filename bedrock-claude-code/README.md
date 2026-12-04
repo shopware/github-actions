@@ -25,9 +25,6 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: shopware/github-actions/bedrock-assume-role@main
-        with:
-          bootstrap-role-arn: ${{ vars.BEDROCK_BOOTSTRAP_ROLE_ARN }}
-          role-arn: ${{ vars.BEDROCK_ROLE_ARN }}
 
       - uses: shopware/github-actions/bedrock-claude-code@main
         with:
@@ -36,7 +33,7 @@ jobs:
       - run: claude -p "Review the diff of this PR"
 ```
 
-`BEDROCK_BOOTSTRAP_ROLE_ARN` and `BEDROCK_ROLE_ARN` are non-secret **organization**-level Actions variables — one of each for the whole org, see [`bedrock-assume-role`](../bedrock-assume-role/) for what each role needs.
+`bedrock-assume-role` defaults both role ARNs to the org-wide constants — see its own README for the (currently assumed, not yet provisioned) values and what each role needs.
 
 ## Inputs
 
