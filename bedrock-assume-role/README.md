@@ -23,6 +23,8 @@ So this action does the OIDC assumption into a narrow, unprivileged **bootstrap 
 - Provision the bootstrap role: trusts this repo's GitHub OIDC token, permissions limited to `sts:AssumeRole` and `sts:TagSession` on the Bedrock role — nothing else.
 - Provision the Bedrock role: trusts the bootstrap role as principal, permissions scoped to the specific Bedrock resources (inference profile / application inference profile ARNs) this job is allowed to invoke.
 
+`bootstrap-role-arn` and `role-arn` are both org-wide constants, not per-repo configuration — there is exactly one of each, shared by every team (that's the entire point of the session-tag design: one role, many teams, attributed by tag). Set them once as **organization-level** Actions variables and every repo inherits the same values; composite actions can't read `vars` on their own, so each workflow still has a `with:` block, but nothing in it should ever differ between repos.
+
 ## Usage
 
 ```yaml
@@ -39,7 +41,6 @@ jobs:
         with:
           bootstrap-role-arn: ${{ vars.BEDROCK_BOOTSTRAP_ROLE_ARN }}
           role-arn: ${{ vars.BEDROCK_ROLE_ARN }}
-          aws-region: eu-central-1
 
       - uses: shopware/github-actions/bedrock-claude-code@main
         with:
@@ -48,15 +49,15 @@ jobs:
       - run: claude -p "Review the diff of this PR"
 ```
 
-`BEDROCK_BOOTSTRAP_ROLE_ARN` and `BEDROCK_ROLE_ARN` are non-secret repository or organization **variables**.
+`BEDROCK_BOOTSTRAP_ROLE_ARN` and `BEDROCK_ROLE_ARN` are non-secret **organization**-level Actions variables.
 
 ## Inputs
 
-| Input | Required | Description |
-|---|---|---|
-| `bootstrap-role-arn` | **yes** | ARN of the narrow bootstrap role assumed via GitHub OIDC |
-| `role-arn` | **yes** | ARN of the Bedrock-permissioned role, assumed via role chaining with the `Team` tag |
-| `aws-region` | **yes** | AWS region for both assumptions |
+| Input | Required | Default | Description |
+|---|---|---|---|
+| `bootstrap-role-arn` | **yes** | — | ARN of the narrow bootstrap role assumed via GitHub OIDC |
+| `role-arn` | **yes** | — | ARN of the Bedrock-permissioned role, assumed via role chaining with the `Team` tag |
+| `aws-region` | no | `"eu-central-1"` | AWS region for both assumptions |
 
 ## How the team is resolved
 

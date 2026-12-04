@@ -28,7 +28,6 @@ jobs:
         with:
           bootstrap-role-arn: ${{ vars.BEDROCK_BOOTSTRAP_ROLE_ARN }}
           role-arn: ${{ vars.BEDROCK_ROLE_ARN }}
-          aws-region: eu-central-1
 
       - uses: shopware/github-actions/bedrock-claude-code@main
         with:
@@ -37,7 +36,7 @@ jobs:
       - run: claude -p "Review the diff of this PR"
 ```
 
-`BEDROCK_BOOTSTRAP_ROLE_ARN` and `BEDROCK_ROLE_ARN` are non-secret repository or organization **variables** — see [`bedrock-assume-role`](../bedrock-assume-role/) for what each role needs.
+`BEDROCK_BOOTSTRAP_ROLE_ARN` and `BEDROCK_ROLE_ARN` are non-secret **organization**-level Actions variables — one of each for the whole org, see [`bedrock-assume-role`](../bedrock-assume-role/) for what each role needs.
 
 ## Inputs
 
