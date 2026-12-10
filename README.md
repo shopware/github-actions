@@ -175,4 +175,6 @@ The commercial suite needs:
 - the `COMMERCIAL_LICENSE_KEY` secret on your repository, and
 - an octo-sts trust policy that lets your repository read SwagCommercial (`octoStsScope`, default `shopware/SwagCommercial`). If the policy restricts `workflow_ref`, it must allow the workflow that calls `ats.yml`.
 
+Each commercial leg runs on `commercialShards` runners (default 4), each with its own shop. On one runner the suite takes about 2 hours, the runner's limit. Every shard uploads its own report.
+
 Optional secrets: `ATS_SLACK_WEBHOOK_URL` (the nightly posts a summary; manual runs post with `notify: true`) and `PLAYWRIGHT_TRACES_UPLOAD_ROLE_ARN` (publishes each leg's HTML report to S3).

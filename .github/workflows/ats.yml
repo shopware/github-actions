@@ -70,6 +70,11 @@ on:
         description: 'Also add a dev-trunk commercial leg (shopware trunk + SwagCommercial trunk). Off by default: it does not run green yet.'
         required: false
         default: false
+      commercialShards:
+        type: string
+        description: 'Runners per commercial leg (1-8). On one runner the commercial suite takes about 2 hours, the runner limit.'
+        required: false
+        default: '4'
       php:
         type: string
         description: 'PHP version for single-PHP legs'
@@ -368,6 +373,7 @@ jobs:
       octoStsScope: ${{ inputs.octoStsScope }}
       commercialTestsRef: ${{ matrix.commercialTestsRef }}
       buildCommercialAssets: ${{ matrix.buildCommercialAssets }}
+      shards: ${{ inputs.commercialShards }}
       nodeVersion: ${{ inputs.nodeVersion }}
       nodeOptions: ${{ inputs.nodeOptions }}
       dependencies: |-

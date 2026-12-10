@@ -136,6 +136,11 @@ on:
         description: "NODE_OPTIONS for the test run, e.g. --no-experimental-strip-types on Node >=22"
         required: false
         default: ''
+      shards:
+        type: string
+        description: "Split the suite over this many runners (1-8), each with its own shop. The commercial suite needs it: on one runner it takes about 2 hours, the runner's limit."
+        required: false
+        default: '1'
     secrets:
       COMMERCIAL_LICENSE_KEY:
         description: 'Commercial license key. Required for the commercial suite.'
@@ -148,7 +153,12 @@ on:
 
 jobs:
   acceptance:
-    name: ATS (${{ inputs.suite }} · PHP ${{ inputs.phpVersion }} · ${{ inputs.platformBranch }}${{ inputs.scenario == 'update' && ' · update' || '' }})
+    name: ATS (${{ inputs.suite }} · PHP ${{ inputs.phpVersion }} · ${{ inputs.platformBranch }}${{ inputs.scenario == 'update' && ' · update' || '' }}${{ inputs.shards != '1' && format(' · {0}/{1}', matrix.shard, inputs.shards) || '' }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Expressions have no range(); an unsupported value fails here.
+        shard: ${{ fromJSON('{"1":[1],"2":[1,2],"3":[1,2,3],"4":[1,2,3,4],"5":[1,2,3,4,5],"6":[1,2,3,4,5,6],"7":[1,2,3,4,5,6,7],"8":[1,2,3,4,5,6,7,8]}')[inputs.shards] }}
     runs-on: ${{ (github.event.act || !github.event.repository.private) && 'ubuntu-latest' || format('runs-on={0}/runner=sw-amd64', github.run_id) }}
     services:
       mysql:
@@ -176,6 +186,9 @@ jobs:
       SHOPWARE_DISABLE_UPDATE_CHECK: 'true'
       BLUE_GREEN_DEPLOYMENT: '1'
       ENABLE_SERVICES: '0'
+      SHARD: ${{ inputs.shards != '1' && format('{0}/{1}', matrix.shard, inputs.shards) || '' }}
+      # Names this leg (and shard) in artifact names and the report path.
+      LEG: ${{ inputs.suite }}-${{ inputs.platformBranch }}-php${{ inputs.phpVersion }}-${{ inputs.scenario }}${{ inputs.shards != '1' && format('-shard{0}', matrix.shard) || '' }}
       # The shop is always installed as en-GB/EUR. LANG sets what the ATS process expects:
       # the platform specs assert en-GB facts (Pound, United Kingdom), the commercial specs assert EUR.
       LANG: ${{ inputs.suite == 'commercial' && 'en-DE.UTF-8' || 'en-GB.UTF-8' }}
@@ -417,13 +430,15 @@ jobs:
         run: |
           read -r -a project_args <<< "$PROJECT_ARGS"
           read -r -a extra_options <<< "$EXTRA_OPTIONS"
-          npx playwright test "${project_args[@]}" "${extra_options[@]}" --workers=1 --reporter=list,html,json
+          shard_args=()
+          [ -n "$SHARD" ] && shard_args=(--shard="$SHARD")
+          npx playwright test "${project_args[@]}" "${extra_options[@]}" "${shard_args[@]}" --workers=1 --reporter=list,html,json
 
       # Optional extra suite from the calling repository (e.g. an app-compatibility check). Runs after
-      # the platform suite, also when that suite failed.
+      # the platform suite, also when that suite failed. With shards, only on the first one.
       - name: Checkout extra suite
         id: compat-checkout
-        if: ${{ !cancelled() && inputs.compatSuitePath != '' && steps.webserver.outcome == 'success' && inputs.suite != 'commercial' && inputs.activatePlugin != 'false' }}
+        if: ${{ !cancelled() && matrix.shard == 1 && inputs.compatSuitePath != '' && steps.webserver.outcome == 'success' && inputs.suite != 'commercial' && inputs.activatePlugin != 'false' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: compat-suite
@@ -479,7 +494,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ats-results-${{ inputs.suite }}-${{ inputs.platformBranch }}-php${{ inputs.phpVersion }}-${{ inputs.scenario }}
+          name: ats-results-${{ env.LEG }}
           path: ${{ steps.ats.outputs.dir }}/results.json
           retention-days: 3
         continue-on-error: true
@@ -487,7 +502,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: ats-${{ inputs.suite }}-${{ inputs.platformBranch }}-php${{ inputs.phpVersion }}-${{ inputs.scenario }}
+          name: ats-${{ env.LEG }}
           path: ${{ steps.ats.outputs.dir }}/test-results/
           retention-days: 3
         continue-on-error: true
@@ -499,14 +514,13 @@ jobs:
         continue-on-error: true
         with:
           aws-region: eu-central-1
-          role-session-name: gha-ats-${{ github.run_id }}-${{ github.run_attempt }}
+          role-session-name: gha-ats-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
           role-to-assume: ${{ secrets.PLAYWRIGHT_TRACES_UPLOAD_ROLE_ARN }}
 
       - name: Upload HTML report to S3 and publish URL
         if: always() && steps.aws-report.outcome == 'success'
         env:
           REPORT_DIR: ${{ steps.ats.outputs.dir }}/playwright-report
-          LEG: ${{ inputs.suite }}-${{ inputs.platformBranch }}-php${{ inputs.phpVersion }}-${{ inputs.scenario }}
           DOMAIN: ${{ vars.PLAYWRIGHT_TRACES_DOMAIN }}
         run: |
           set -euo pipefail
