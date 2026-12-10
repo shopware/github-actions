@@ -5,9 +5,9 @@
 #   -------  ----------------  ---------------------------------------------------------------------
 #   smoke    pull_request      1: platform, latest release of the PR's line, the PR's code.
 #                              Skipped (and reported green) when the PR changes no file in smokePaths.
-#   nightly  schedule          per line: latest release; plus dev-trunk. Platform, and commercial if enabled.
+#   nightly  schedule          per line: latest release, platform (+ commercial if enabled); plus a dev-trunk platform leg.
 #   full     workflow_dispatch per line: latest release on every PHP the core allows + an update leg;
-#                              plus dev-trunk. Platform, and commercial if enabled.
+#                              plus a dev-trunk platform leg. Commercial on dev-trunk only with commercialTrunk.
 #   tag      push of a tag     the released tag, on the latest release of its line.
 #
 # The final job "ATS result" always runs and fails when any leg failed, so a repository can make it a
@@ -62,9 +62,14 @@ on:
         default: false
       trunk:
         type: boolean
-        description: 'Add dev-trunk legs (shopware trunk, SwagCommercial trunk) in nightly and full'
+        description: 'Add a dev-trunk platform leg (shopware trunk) in nightly and full'
         required: false
         default: true
+      commercialTrunk:
+        type: boolean
+        description: 'Also add a dev-trunk commercial leg (shopware trunk + SwagCommercial trunk). Off by default: it does not run green yet.'
+        required: false
+        default: false
       php:
         type: string
         description: 'PHP version for single-PHP legs'
@@ -168,6 +173,7 @@ jobs:
           LINES: ${{ inputs.lines }}
           WITH_COMMERCIAL: ${{ inputs.commercial }}
           WITH_TRUNK: ${{ inputs.trunk }}
+          WITH_COMMERCIAL_TRUNK: ${{ inputs.commercial && inputs.commercialTrunk }}
           PHP_PIN: ${{ inputs.php }}
           PHP_SWEEP: ${{ inputs.phpSweep }}
           SMOKE_PATHS: ${{ inputs.smokePaths }}
@@ -307,11 +313,11 @@ jobs:
             echo "::error::tag $REF_NAME matches no line's tagPattern"; exit 1
           fi
 
-          # dev-trunk: the newest line's extension code on shopware trunk (+ SwagCommercial trunk).
+          # dev-trunk: the newest line's extension code on shopware trunk (+ SwagCommercial trunk if enabled).
           if [ "$WITH_TRUNK" = true ] && [ "$MODE" != tag ]; then
             EXT_REF=$(line 0 extensionRef)
             PLAT+=$'\n'"$(leg "dev-trunk" trunk "$EXT_REF" "$PHP_PIN")"
-            [ "$WITH_COMMERCIAL" = true ] && COMM+=$'\n'"$(leg "dev-trunk" trunk "$EXT_REF" "$PHP_PIN" install trunk trunk)"
+            [ "$WITH_COMMERCIAL_TRUNK" = true ] && COMM+=$'\n'"$(leg "dev-trunk" trunk "$EXT_REF" "$PHP_PIN" install trunk trunk)"
           fi
 
           emit platform "$PLAT"

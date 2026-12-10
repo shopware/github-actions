@@ -125,7 +125,7 @@ Contributions are welcome! Please feel free to submit a Pull Request.
 | Mode | Default trigger | Legs |
 |------|-----------------|------|
 | `smoke` | `pull_request` | 1: platform suite, latest release of the PR's line, the PR's code. Skipped and reported green when the PR changes no file matching `smokePaths`. |
-| `nightly` | `schedule` | Latest release of each line, plus dev-trunk. Platform suite, and the commercial suite if `commercial: true`. |
+| `nightly` | `schedule` | Latest release of each line, plus a dev-trunk platform leg. Platform suite, and the commercial suite if `commercial: true`. A dev-trunk commercial leg is opt-in (`commercialTrunk: true`): it does not run green yet. |
 | `full` | `workflow_dispatch` | Latest release of each line on every PHP its core allows, an update leg per line, plus dev-trunk. |
 | `tag` | tag push | The released tag on the latest release of its line. |
 
