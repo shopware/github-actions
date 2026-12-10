@@ -51,6 +51,11 @@ on:
         description: 'SwagCommercial ref (branch or SHA) to check out the commercial test suite from. Release tags strip tests/, so use the tag parent commit or a dev branch.'
         required: false
         default: ''
+      buildCommercialAssets:
+        type: string
+        description: "commercial suite: 'true' builds SwagCommercial's admin and storefront assets. Needed when it is installed from a branch (e.g. trunk): only release tags ship compiled assets."
+        required: false
+        default: 'false'
       octoStsScope:
         type: string
         description: 'octo-sts scope for the private SwagCommercial checkout (shopware/SwagCommercial or shopware). Its trust policy must allow the calling repository.'
@@ -296,6 +301,19 @@ jobs:
           symfony console plugin:refresh
           symfony console plugin:update "$EXT"
 
+      # Release tags ship SwagCommercial's compiled admin and storefront assets; branches do not
+      # (they are gitignored and built when the zip is packed). Without them the B2B admin modules and
+      # storefront scripts are missing and nearly every commercial test fails.
+      - name: Install shopware-cli (SwagCommercial from a branch)
+        if: ${{ inputs.suite == 'commercial' && inputs.buildCommercialAssets == 'true' }}
+        uses: shopware/shopware-cli-action@v3
+
+      - name: Build SwagCommercial assets (SwagCommercial from a branch)
+        if: ${{ inputs.suite == 'commercial' && inputs.buildCommercialAssets == 'true' }}
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: shopware-cli extension build "$(readlink -f custom/plugins/SwagCommercial)"
+
       - name: Activate SwagCommercial + set license
         if: ${{ inputs.suite == 'commercial' }}
         env:
@@ -304,6 +322,13 @@ jobs:
           [ -n "$LICENSE_KEY" ] || { echo "::error::COMMERCIAL_LICENSE_KEY is not set on this repository"; exit 1; }
           symfony console plugin:install --activate SwagCommercial
           symfony console commercial:license:set localhost "$LICENSE_KEY"
+
+      - name: Publish the built SwagCommercial assets
+        if: ${{ inputs.suite == 'commercial' && inputs.buildCommercialAssets == 'true' }}
+        run: |
+          symfony console assets:install
+          symfony console theme:compile
+          symfony console cache:clear
 
       # setup-extension builds the admin before the extension is active, so the served JS lacks the
       # extension's admin code. Commercial skips this: its B2B sub-bundles cannot be rebuilt here.

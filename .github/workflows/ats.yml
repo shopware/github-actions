@@ -216,13 +216,15 @@ jobs:
             echo "${sha:-$2}"
           }
           # leg <name> <platformRef> <extensionRef> <php> [scenario] [commercialTag] [commercialSpecs] [previousTagPattern]
+          # A commercial ref that is not a release tag (e.g. trunk) has no compiled assets, so the leg builds them.
           leg() {
             local fake=""
             case "$2" in v*) fake="${2#v}" ;; esac
             jq -nc --arg name "$1" --arg p "$2" --arg fake "$fake" --arg ext "$3" --arg php "$4" \
               --arg sc "${5:-install}" --arg c "${6:-}" --arg ct "${7:-}" --arg prev "${8:-}" \
               '{name:$name, platformBranch:$p, shopwareFakeVersion:$fake, extensionVersion:$ext, phpVersion:$php,
-                scenario:$sc, commercialBranch:$c, commercialTestsRef:$ct, previousTagPattern:$prev}'
+                scenario:$sc, commercialBranch:$c, commercialTestsRef:$ct, previousTagPattern:$prev,
+                buildCommercialAssets: (if $c != "" and ($c | startswith("v") | not) then "true" else "false" end)}'
           }
           emit() {
             local name="$1" legs="$2" m
@@ -365,6 +367,7 @@ jobs:
       phpVersion: ${{ matrix.phpVersion }}
       octoStsScope: ${{ inputs.octoStsScope }}
       commercialTestsRef: ${{ matrix.commercialTestsRef }}
+      buildCommercialAssets: ${{ matrix.buildCommercialAssets }}
       nodeVersion: ${{ inputs.nodeVersion }}
       nodeOptions: ${{ inputs.nodeOptions }}
       dependencies: |-
