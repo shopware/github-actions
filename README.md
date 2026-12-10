@@ -168,9 +168,11 @@ jobs:
 | `tagPattern` | `grep -E` pattern for the line's release tags. Needed for `tag` mode and the update leg. |
 | `commercialBranch` | SwagCommercial dev branch used when a tag's spec commit cannot be resolved. Default: `trunk` for the first line, `<minor>.x` otherwise. |
 
+The caller's `permissions` are what the jobs get; the reusable workflows request none themselves. Grant `contents: read`, `pull-requests: read` and `actions: read`, plus `id-token: write` for the commercial suite and the S3 report upload. On a public repository a fork PR's token is read-only; the platform smoke still runs.
+
 The commercial suite needs:
 
 - the `COMMERCIAL_LICENSE_KEY` secret on your repository, and
 - an octo-sts trust policy that lets your repository read SwagCommercial (`octoStsScope`, default `shopware/SwagCommercial`). If the policy restricts `workflow_ref`, it must allow the workflow that calls `ats.yml`.
 
-Optional secrets: `SLACK_WEBHOOK_URL` (the nightly posts a summary; manual runs post with `notify: true`) and `PLAYWRIGHT_TRACES_UPLOAD_ROLE_ARN` (publishes each leg's HTML report to S3).
+Optional secrets: `ATS_SLACK_WEBHOOK_URL` (the nightly posts a summary; manual runs post with `notify: true`) and `PLAYWRIGHT_TRACES_UPLOAD_ROLE_ARN` (publishes each leg's HTML report to S3).

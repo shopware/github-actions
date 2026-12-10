@@ -52,7 +52,7 @@ on:
         default: '[{"minor":"6.7","extensionRef":""}]'
       mode:
         type: string
-        description: 'smoke | nightly | full | tag. Empty = from the trigger (pull_request -> smoke, schedule -> nightly, tag push -> tag, otherwise full).'
+        description: 'smoke | nightly | full | tag. Empty = from the trigger (schedule -> nightly, tag push -> tag, workflow_dispatch -> full, anything else -> smoke).'
         required: false
         default: ''
       commercial:
@@ -120,7 +120,7 @@ on:
         default: ''
       notify:
         type: boolean
-        description: 'Post the result to Slack (the nightly always posts when SLACK_WEBHOOK_URL is set)'
+        description: 'Post the result to Slack (the nightly always posts when ATS_SLACK_WEBHOOK_URL is set)'
         required: false
         default: false
     secrets:
@@ -128,14 +128,13 @@ on:
         required: false
       PLAYWRIGHT_TRACES_UPLOAD_ROLE_ARN:
         required: false
-      SLACK_WEBHOOK_URL:
+      ATS_SLACK_WEBHOOK_URL:
+        description: 'Slack incoming webhook for the result. Its own name, so a repository-wide SLACK_WEBHOOK_URL meant for something else is never used.'
         required: false
 
-permissions:
-  contents: read
-  id-token: write
-  actions: read
-  pull-requests: read
+# No workflow-level permissions: the jobs use the caller's token. Callers grant contents: read,
+# pull-requests: read, actions: read and (for the commercial suite / S3 reports) id-token: write.
+# Requesting more here than a fork PR's token has would fail the whole run at startup.
 
 jobs:
   prepare:
@@ -147,7 +146,8 @@ jobs:
          || github.event_name == 'pull_request' && 'smoke'
          || github.event_name == 'schedule' && 'nightly'
          || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) && 'tag'
-         || 'full' }}
+         || github.event_name == 'workflow_dispatch' && 'full'
+         || 'smoke' }}
     outputs:
       platform: ${{ steps.matrix.outputs.platform }}
       commercial: ${{ steps.matrix.outputs.commercial }}
@@ -187,7 +187,7 @@ jobs:
           # Newest released 4-part tag of a minor (RCs are skipped).
           latest() {
             git ls-remote --tags --refs "$1" "refs/tags/v$2.*" | awk -F/ '{print $3}' \
-              | grep -E '^v[0-9]+(\.[0-9]+){3}$' | sort -V | tail -n1
+              | grep -E '^v[0-9]+(\.[0-9]+){3}$' | sort -V | tail -n1 || true
           }
           # PHP versions from $2 that the core at ref $1 allows.
           php_allowed() {
@@ -403,7 +403,8 @@ jobs:
 
       - name: Post the result to Slack
         env:
-          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          SLACK_WEBHOOK_URL: ${{ secrets.ATS_SLACK_WEBHOOK_URL }}
+          PREPARE_RESULT: ${{ needs.prepare.result }}
           PLATFORM_RESULT: ${{ needs.platform.result }}
           COMMERCIAL_RESULT: ${{ needs.commercial.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -411,7 +412,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [ -n "${SLACK_WEBHOOK_URL:-}" ] || { echo "SLACK_WEBHOOK_URL is not set; nothing to post."; exit 0; }
+          [ -n "${SLACK_WEBHOOK_URL:-}" ] || { echo "ATS_SLACK_WEBHOOK_URL is not set; nothing to post."; exit 0; }
 
           # results/ats-results-<suite>-<version>-php<php>-<scenario>/results.json
           legs='[]'
@@ -424,7 +425,8 @@ jobs:
           done
 
           failed=$(jq '[.[].failed] | add // 0' <<< "$legs")
-          case "$PLATFORM_RESULT/$COMMERCIAL_RESULT" in
+          case "$PREPARE_RESULT/$PLATFORM_RESULT/$COMMERCIAL_RESULT" in
+            failure/*|cancelled/*) OVERALL=":x: *${REPO_NAME} ATS failed: the matrix could not be resolved*" ;;
             *failure*|*cancelled*) OVERALL=":x: *${REPO_NAME} ATS failed*" ;;
             *) [ "$failed" -gt 0 ] && OVERALL=":x: *${REPO_NAME} ATS failed*" || OVERALL=":white_check_mark: *${REPO_NAME} ATS passed*" ;;
           esac

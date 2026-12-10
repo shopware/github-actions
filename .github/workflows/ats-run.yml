@@ -139,10 +139,7 @@ on:
         description: 'Optional AWS OIDC role to publish the HTML report to S3'
         required: false
 
-permissions:
-  contents: read
-  id-token: write
-  actions: read
+# No workflow-level permissions: the job uses the caller's token (see ats.yml).
 
 jobs:
   acceptance:
@@ -448,7 +445,7 @@ jobs:
           shopt -s nullglob globstar
           for f in var/log/*.log var/log/**/*.log; do
             echo "::group::$f"
-            grep -aiE "CRITICAL|\.ERROR|Uncaught|Exception|Fatal|Stack trace" "$f" 2>/dev/null | tail -150
+            grep -aiE "CRITICAL|\.ERROR|Uncaught|Exception|Fatal|Stack trace|subscription" "$f" 2>/dev/null | tail -150
             echo "::endgroup::"
           done
         continue-on-error: true
