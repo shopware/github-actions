@@ -1,0 +1,445 @@
+# Runs the Shopware Acceptance Test Suite (ATS) with the calling extension installed, against the
+# latest released Shopware of each line the extension supports and against dev-trunk.
+#
+#   mode     default trigger   legs
+#   -------  ----------------  ---------------------------------------------------------------------
+#   smoke    pull_request      1: platform, latest release of the PR's line, the PR's code.
+#                              Skipped (and reported green) when the PR changes no file in smokePaths.
+#   nightly  schedule          per line: latest release; plus dev-trunk. Platform, and commercial if enabled.
+#   full     workflow_dispatch per line: latest release on every PHP the core allows + an update leg;
+#                              plus dev-trunk. Platform, and commercial if enabled.
+#   tag      push of a tag     the released tag, on the latest release of its line.
+#
+# The final job "ATS result" always runs and fails when any leg failed, so a repository can make it a
+# required status check (it appears as "<calling job> / ATS result").
+#
+# Example caller:
+#
+#   on:
+#     pull_request:
+#     schedule: [{ cron: '0 2 * * *' }]
+#     workflow_dispatch:
+#   jobs:
+#     ats:
+#       uses: shopware/github-actions/.github/workflows/ats.yml@main
+#       secrets: inherit
+#       with:
+#         commercial: true
+#         lines: |
+#           [
+#             { "minor": "6.7", "extensionRef": "",      "branches": ["main"],  "tagPattern": "^v4\\." },
+#             { "minor": "6.6", "extensionRef": "6.6.x", "branches": ["6.6.x"], "tagPattern": "^v3\\." }
+#           ]
+name: ATS
+
+on:
+  workflow_call:
+    inputs:
+      extensionName:
+        type: string
+        description: 'Extension name. Default: the calling repository name.'
+        required: false
+        default: ''
+      lines:
+        type: string
+        description: >-
+          JSON array of the Shopware lines the extension supports, newest first. Fields: minor (e.g. "6.7"),
+          extensionRef (extension branch for that line, "" = default branch), branches (extension branches
+          whose PRs belong to the line; default [extensionRef]), tagPattern (grep -E for the line's release
+          tags, used by tag mode and the update leg), commercialBranch (SwagCommercial dev branch fallback,
+          default trunk for the first line, "<minor>.x" otherwise).
+        required: false
+        default: '[{"minor":"6.7","extensionRef":""}]'
+      mode:
+        type: string
+        description: 'smoke | nightly | full | tag. Empty = from the trigger (pull_request -> smoke, schedule -> nightly, tag push -> tag, otherwise full).'
+        required: false
+        default: ''
+      commercial:
+        type: boolean
+        description: 'Also run the SwagCommercial ATS (needs COMMERCIAL_LICENSE_KEY and SwagCommercial access through octo-sts)'
+        required: false
+        default: false
+      trunk:
+        type: boolean
+        description: 'Add dev-trunk legs (shopware trunk, SwagCommercial trunk) in nightly and full'
+        required: false
+        default: true
+      php:
+        type: string
+        description: 'PHP version for single-PHP legs'
+        required: false
+        default: '8.3'
+      phpSweep:
+        type: string
+        description: 'PHP versions for the full sweep (each leg keeps only the versions its core allows)'
+        required: false
+        default: '8.2 8.3 8.4 8.5'
+      smokePaths:
+        type: string
+        description: 'grep -E pattern; the PR smoke runs only when a changed file matches it'
+        required: false
+        default: '^(src/|composer\.json$|\.github/workflows/)'
+      platformTags:
+        type: string
+        description: 'JSON map to pin platform tags per minor, e.g. {"6.7":"v6.7.16.1"}. Unpinned = newest released.'
+        required: false
+        default: '{}'
+      commercialTags:
+        type: string
+        description: 'JSON map to pin SwagCommercial tags per minor. Unpinned = newest released.'
+        required: false
+        default: '{}'
+      octoStsScope:
+        type: string
+        description: 'octo-sts scope whose trust policy lets this repository read SwagCommercial'
+        required: false
+        default: 'shopware/SwagCommercial'
+      platformGrepInvert:
+        type: string
+        description: 'Playwright --grep-invert for the platform suite'
+        required: false
+        default: '@FirstRunWizard'
+      compatSuitePath:
+        type: string
+        description: 'Optional extra Playwright suite in the calling repository, run after the platform suite'
+        required: false
+        default: ''
+      compatAppName:
+        type: string
+        description: 'Optional app in <compatSuitePath>/app/ to install before the extra suite'
+        required: false
+        default: ''
+      nodeVersion:
+        type: string
+        required: false
+        default: '20'
+      nodeOptions:
+        type: string
+        required: false
+        default: ''
+      notify:
+        type: boolean
+        description: 'Post the result to Slack (the nightly always posts when SLACK_WEBHOOK_URL is set)'
+        required: false
+        default: false
+    secrets:
+      COMMERCIAL_LICENSE_KEY:
+        required: false
+      PLAYWRIGHT_TRACES_UPLOAD_ROLE_ARN:
+        required: false
+      SLACK_WEBHOOK_URL:
+        required: false
+
+permissions:
+  contents: read
+  id-token: write
+  actions: read
+  pull-requests: read
+
+jobs:
+  prepare:
+    name: Resolve matrix
+    runs-on: ubuntu-latest
+    env:
+      MODE: >-
+        ${{ inputs.mode
+         || github.event_name == 'pull_request' && 'smoke'
+         || github.event_name == 'schedule' && 'nightly'
+         || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) && 'tag'
+         || 'full' }}
+    outputs:
+      platform: ${{ steps.matrix.outputs.platform }}
+      commercial: ${{ steps.matrix.outputs.commercial }}
+      run_platform: ${{ steps.matrix.outputs.run_platform }}
+      run_commercial: ${{ steps.matrix.outputs.run_commercial }}
+    steps:
+      - uses: shopware/octo-sts-action@main
+        id: octo-sts
+        if: ${{ inputs.commercial && env.MODE != 'smoke' }}
+        with:
+          scope: ${{ inputs.octoStsScope }}
+          identity: ${{ github.event.repository.name }}
+
+      - id: matrix
+        env:
+          COMMERCIAL_TOKEN: ${{ steps.octo-sts.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
+          LINES: ${{ inputs.lines }}
+          WITH_COMMERCIAL: ${{ inputs.commercial }}
+          WITH_TRUNK: ${{ inputs.trunk }}
+          PHP_PIN: ${{ inputs.php }}
+          PHP_SWEEP: ${{ inputs.phpSweep }}
+          SMOKE_PATHS: ${{ inputs.smokePaths }}
+          PLATFORM_TAGS: ${{ inputs.platformTags }}
+          COMMERCIAL_TAGS: ${{ inputs.commercialTags }}
+          BASE_REF: ${{ github.base_ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          PLATFORM=https://github.com/shopware/shopware.git
+          COMMERCIAL="https://x-access-token:${COMMERCIAL_TOKEN}@github.com/shopware/SwagCommercial.git"
+
+          jq -e 'type == "array" and length > 0 and all(.[]; .minor | test("^[0-9]+\\.[0-9]+$"))' <<< "$LINES" >/dev/null \
+            || { echo "::error::lines must be a non-empty JSON array of objects with a minor like \"6.7\""; exit 1; }
+
+          # Newest released 4-part tag of a minor (RCs are skipped).
+          latest() {
+            git ls-remote --tags --refs "$1" "refs/tags/v$2.*" | awk -F/ '{print $3}' \
+              | grep -E '^v[0-9]+(\.[0-9]+){3}$' | sort -V | tail -n1
+          }
+          # PHP versions from $2 that the core at ref $1 allows.
+          php_allowed() {
+            local c p out=""
+            c=$(curl -fsSL "https://raw.githubusercontent.com/shopware/shopware/$1/composer.json" | jq -r '.require.php // empty' 2>/dev/null || true)
+            for p in $2; do
+              if [ -z "$c" ] || [[ "$c" != *"~"* ]] || [[ "$c" == *"~$p.0"* ]]; then out="$out $p"; fi
+            done
+            echo "${out# }"
+          }
+          # Commercial builds are bound to their own core's constructors, so a commercial leg installs the
+          # core with the same version as the commercial tag when it exists.
+          core_for_commercial() {
+            if git ls-remote --tags "$PLATFORM" "refs/tags/$1" 2>/dev/null | grep -q .; then echo "$1"; else echo "$2"; fi
+          }
+          # Release tags strip tests/, so the commercial specs come from the tag's parent commit.
+          specs_for() {
+            local sha
+            sha=$(GH_TOKEN="$COMMERCIAL_TOKEN" gh api "repos/shopware/SwagCommercial/commits/$1" --jq '.parents[0].sha' 2>/dev/null || true)
+            echo "${sha:-$2}"
+          }
+          # leg <name> <platformRef> <extensionRef> <php> [scenario] [commercialTag] [commercialSpecs] [previousTagPattern]
+          leg() {
+            local fake=""
+            case "$2" in v*) fake="${2#v}" ;; esac
+            jq -nc --arg name "$1" --arg p "$2" --arg fake "$fake" --arg ext "$3" --arg php "$4" \
+              --arg sc "${5:-install}" --arg c "${6:-}" --arg ct "${7:-}" --arg prev "${8:-}" \
+              '{name:$name, platformBranch:$p, shopwareFakeVersion:$fake, extensionVersion:$ext, phpVersion:$php,
+                scenario:$sc, commercialBranch:$c, commercialTestsRef:$ct, previousTagPattern:$prev}'
+          }
+          emit() {
+            local name="$1" legs="$2" m
+            m=$(printf '%s\n' "$legs" | sed '/^$/d' | jq -sc '{include: .}')
+            echo "$name=$m" >> "$GITHUB_OUTPUT"
+            if [ "$(jq '.include | length' <<< "$m")" -gt 0 ]; then echo "run_$name=true"; else echo "run_$name=false"; fi >> "$GITHUB_OUTPUT"
+          }
+
+          COUNT=$(jq length <<< "$LINES")
+          line() { jq -r --argjson i "$1" --arg k "$2" '.[$i][$k] // empty | if type == "array" then join(" ") else . end' <<< "$LINES"; }
+          platform_tag() {
+            local pin; pin=$(jq -r --arg m "$1" '.[$m] // empty' <<< "$PLATFORM_TAGS")
+            echo "${pin:-$(latest "$PLATFORM" "$1")}"
+          }
+
+          echo "mode=$MODE"
+
+          # --- smoke --------------------------------------------------------------------------------
+          if [ "$MODE" = smoke ]; then
+            if [ -n "$PR_NUMBER" ]; then
+              files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" --jq '.[].filename')
+              if ! grep -qE "$SMOKE_PATHS" <<< "$files"; then
+                echo "::notice::No changed file matches '$SMOKE_PATHS'; the smoke leg is skipped."
+                emit platform ""; emit commercial ""; exit 0
+              fi
+            fi
+            idx=0
+            for i in $(seq 0 $((COUNT - 1))); do
+              branches=$(line "$i" branches); [ -n "$branches" ] || branches=$(line "$i" extensionRef)
+              for b in $branches; do [ "$b" = "$BASE_REF" ] && idx=$i; done
+            done
+            MINOR=$(line "$idx" minor)
+            P=$(platform_tag "$MINOR")
+            [ -n "$P" ] || { echo "::error::no released platform tag for $MINOR"; exit 1; }
+            # extensionRef stays empty: setup-extension then tests the PR's merge commit.
+            emit platform "$(leg "$MINOR release" "$P" "" "$PHP_PIN")"
+            emit commercial ""
+            exit 0
+          fi
+
+          # --- nightly / full / tag -----------------------------------------------------------------
+          PLAT=""; COMM=""
+          for i in $(seq 0 $((COUNT - 1))); do
+            MINOR=$(line "$i" minor)
+            EXT_REF=$(line "$i" extensionRef)
+            TAGS=$(line "$i" tagPattern)
+            CFALL=$(line "$i" commercialBranch)
+            if [ -z "$CFALL" ]; then if [ "$i" = 0 ]; then CFALL=trunk; else CFALL="$MINOR.x"; fi; fi
+            P=$(platform_tag "$MINOR")
+            [ -n "$P" ] || { echo "::error::no released platform tag for $MINOR"; exit 1; }
+
+            if [ "$MODE" = tag ]; then
+              if [ -z "$TAGS" ] || ! grep -qE "$TAGS" <<< "$REF_NAME"; then continue; fi
+              EXT_REF="$REF_NAME"
+            fi
+
+            C=""; CT=""; PC=""
+            if [ "$WITH_COMMERCIAL" = true ]; then
+              C=$(jq -r --arg m "$MINOR" '.[$m] // empty' <<< "$COMMERCIAL_TAGS")
+              C=${C:-$(latest "$COMMERCIAL" "$MINOR")}
+              [ -n "$C" ] || { echo "::error::no released SwagCommercial tag for $MINOR"; exit 1; }
+              CT=$(specs_for "$C" "$CFALL")
+              PC=$(core_for_commercial "$C" "$P")
+            fi
+            echo "$MINOR: platform $P · extension ${EXT_REF:-default branch}${C:+ · commercial $C on core $PC, specs $CT}"
+
+            case "$MODE" in
+              nightly|tag)
+                PLAT+=$'\n'"$(leg "$MINOR release" "$P" "$EXT_REF" "$PHP_PIN")"
+                [ -n "$C" ] && COMM+=$'\n'"$(leg "$MINOR release" "$PC" "$EXT_REF" "$PHP_PIN" install "$C" "$CT")"
+                ;;
+              full)
+                for php in $(php_allowed "$P" "$PHP_SWEEP"); do
+                  PLAT+=$'\n'"$(leg "$MINOR release · php$php" "$P" "$EXT_REF" "$php")"
+                done
+                [ -n "$TAGS" ] && PLAT+=$'\n'"$(leg "$MINOR release · update" "$P" "$EXT_REF" "$PHP_PIN" update "" "" "$TAGS")"
+                if [ -n "$C" ]; then
+                  for php in $(php_allowed "$PC" "$PHP_SWEEP"); do
+                    COMM+=$'\n'"$(leg "$MINOR release · php$php" "$PC" "$EXT_REF" "$php" install "$C" "$CT")"
+                  done
+                fi
+                ;;
+              *) echo "::error::unknown mode '$MODE' (smoke | nightly | full | tag)"; exit 1 ;;
+            esac
+          done
+
+          if [ "$MODE" = tag ] && [ -z "$PLAT" ]; then
+            echo "::error::tag $REF_NAME matches no line's tagPattern"; exit 1
+          fi
+
+          # dev-trunk: the newest line's extension code on shopware trunk (+ SwagCommercial trunk).
+          if [ "$WITH_TRUNK" = true ] && [ "$MODE" != tag ]; then
+            EXT_REF=$(line 0 extensionRef)
+            PLAT+=$'\n'"$(leg "dev-trunk" trunk "$EXT_REF" "$PHP_PIN")"
+            [ "$WITH_COMMERCIAL" = true ] && COMM+=$'\n'"$(leg "dev-trunk" trunk "$EXT_REF" "$PHP_PIN" install trunk trunk)"
+          fi
+
+          emit platform "$PLAT"
+          emit commercial "$COMM"
+
+  platform:
+    name: Platform (${{ matrix.name }})
+    needs: prepare
+    if: ${{ needs.prepare.outputs.run_platform == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.platform) }}
+    uses: shopware/github-actions/.github/workflows/ats-run.yml@feat/extension-ats-workflow
+    secrets: inherit
+    with:
+      extensionName: ${{ inputs.extensionName }}
+      suite: platform
+      platformBranch: ${{ matrix.platformBranch }}
+      shopwareFakeVersion: ${{ matrix.shopwareFakeVersion }}
+      extensionVersion: ${{ matrix.extensionVersion }}
+      phpVersion: ${{ matrix.phpVersion }}
+      scenario: ${{ matrix.scenario }}
+      previousTagPattern: ${{ matrix.previousTagPattern }}
+      platformGrepInvert: ${{ inputs.platformGrepInvert }}
+      compatSuitePath: ${{ inputs.compatSuitePath }}
+      compatAppName: ${{ inputs.compatAppName }}
+      nodeVersion: ${{ inputs.nodeVersion }}
+      nodeOptions: ${{ inputs.nodeOptions }}
+
+  commercial:
+    name: Commercial (${{ matrix.name }})
+    needs: prepare
+    if: ${{ needs.prepare.outputs.run_commercial == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.commercial) }}
+    uses: shopware/github-actions/.github/workflows/ats-run.yml@feat/extension-ats-workflow
+    secrets: inherit
+    with:
+      extensionName: ${{ inputs.extensionName }}
+      suite: commercial
+      platformBranch: ${{ matrix.platformBranch }}
+      shopwareFakeVersion: ${{ matrix.shopwareFakeVersion }}
+      extensionVersion: ${{ matrix.extensionVersion }}
+      phpVersion: ${{ matrix.phpVersion }}
+      octoStsScope: ${{ inputs.octoStsScope }}
+      commercialTestsRef: ${{ matrix.commercialTestsRef }}
+      nodeVersion: ${{ inputs.nodeVersion }}
+      nodeOptions: ${{ inputs.nodeOptions }}
+      dependencies: |-
+        [
+          {{
+            "name": "SwagCommercial",
+            "repo": "https://github.com/shopware/SwagCommercial.git",
+            "branch": "${{ matrix.commercialBranch }}",
+            "token": "{0}"
+          }}
+        ]
+
+  result:
+    name: ATS result
+    needs: [prepare, platform, commercial]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          PREPARE: ${{ needs.prepare.result }}
+          PLATFORM: ${{ needs.platform.result }}
+          COMMERCIAL: ${{ needs.commercial.result }}
+        run: |
+          echo "prepare=$PREPARE platform=$PLATFORM commercial=$COMMERCIAL"
+          [ "$PREPARE" = success ] || { echo "::error::the matrix could not be resolved"; exit 1; }
+          for r in "$PLATFORM" "$COMMERCIAL"; do
+            case "$r" in success|skipped) ;; *) echo "::error::an ATS leg did not pass ($r)"; exit 1 ;; esac
+          done
+
+  notify:
+    name: Notify Slack
+    needs: [prepare, platform, commercial]
+    if: ${{ always() && (github.event_name == 'schedule' || inputs.notify) }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download per-leg results
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ats-results-*
+          path: results
+
+      - name: Post the result to Slack
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          PLATFORM_RESULT: ${{ needs.platform.result }}
+          COMMERCIAL_RESULT: ${{ needs.commercial.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REPO_NAME: ${{ github.event.repository.name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [ -n "${SLACK_WEBHOOK_URL:-}" ] || { echo "SLACK_WEBHOOK_URL is not set; nothing to post."; exit 0; }
+
+          # results/ats-results-<suite>-<version>-php<php>-<scenario>/results.json
+          legs='[]'
+          for d in results/ats-results-*; do
+            [ -d "$d" ] || continue
+            IFS=- read -r suite version php scenario <<< "${d#results/ats-results-}"
+            stats='{}'; [ -f "$d/results.json" ] && stats=$(jq -c '.stats // {}' "$d/results.json" 2>/dev/null || echo '{}')
+            legs=$(jq -c --arg s "$suite" --arg v "$version" --arg p "${php#php}" --arg sc "$scenario" --argjson st "$stats" \
+              '. + [{suite:$s, version:$v, php:$p, scenario:$sc, passed:($st.expected//0), failed:($st.unexpected//0), flaky:($st.flaky//0), skipped:($st.skipped//0)}]' <<< "$legs")
+          done
+
+          failed=$(jq '[.[].failed] | add // 0' <<< "$legs")
+          case "$PLATFORM_RESULT/$COMMERCIAL_RESULT" in
+            *failure*|*cancelled*) OVERALL=":x: *${REPO_NAME} ATS failed*" ;;
+            *) [ "$failed" -gt 0 ] && OVERALL=":x: *${REPO_NAME} ATS failed*" || OVERALL=":white_check_mark: *${REPO_NAME} ATS passed*" ;;
+          esac
+          meta="*Branch:* ${GITHUB_REF_NAME} · *Trigger:* ${GITHUB_EVENT_NAME} · <${RUN_URL}|Open run>"
+
+          rows=$(jq -c 'sort_by(.suite, .version, .scenario) | map(
+            (if .failed > 0 then ":x:" else ":white_check_mark:" end) + " *" + .suite + "* " + .version + " · php" + .php + " · " + .scenario
+            + " — " + (.passed|tostring) + " passed, " + (.failed|tostring) + " failed, " + (.flaky|tostring) + " flaky, " + (.skipped|tostring) + " skipped")' <<< "$legs")
+
+          payload=$(jq -cn --arg overall "$OVERALL" --arg meta "$meta" --argjson rows "$rows" '
+            (if ($rows|length) > 0
+             then [range(0; ($rows|length); 10)] | map({type:"section", text:{type:"mrkdwn", text:($rows[.:(.+10)] | join("\n"))}})
+             else [{type:"section", text:{type:"mrkdwn", text:"_no per-leg results uploaded_"}}] end) as $blocks
+            | {text: ($overall|gsub("[*]";"")),
+               blocks: ([{type:"section", text:{type:"mrkdwn", text:$overall}}, {type:"context", elements:[{type:"mrkdwn", text:$meta}]}] + $blocks)}')
+
+          code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d "$payload" "$SLACK_WEBHOOK_URL")
+          [ "$code" = 200 ] || { echo "::error::Slack returned HTTP $code"; exit 1; }

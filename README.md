@@ -39,6 +39,13 @@ A collection of reusable GitHub Actions and Workflows for Shopware extensions an
 | [npm-ci-retry](npm-ci-retry/) | Runs npm install commands with retry handling | [README](npm-ci-retry/README.md) |
 | [versions](versions/) | Gets version information for current and LTS major versions | [README](versions/README.md) |
 
+### Reusable Workflows
+
+| Workflow | Description |
+|----------|-------------|
+| [ats.yml](.github/workflows/ats.yml) | Runs the platform (and optionally commercial) Acceptance Test Suite with the extension installed, against the latest release of each supported Shopware line and dev-trunk. See [Extension ATS](#extension-ats). |
+| [ats-run.yml](.github/workflows/ats-run.yml) | One ATS leg (one Shopware version, one PHP version, one suite). Called by `ats.yml`; call it directly only for a custom matrix. |
+
 ### Workflow Orchestration
 
 | Action | Description | Link |
@@ -110,3 +117,60 @@ jobs:
 ## Contributing
 
 Contributions are welcome! Please feel free to submit a Pull Request.
+
+## Extension ATS
+
+`ats.yml` boots a real shop, installs and activates your extension, and runs the Shopware Acceptance Test Suite against it. It catches extensions that break core shop behaviour.
+
+| Mode | Default trigger | Legs |
+|------|-----------------|------|
+| `smoke` | `pull_request` | 1: platform suite, latest release of the PR's line, the PR's code. Skipped and reported green when the PR changes no file matching `smokePaths`. |
+| `nightly` | `schedule` | Latest release of each line, plus dev-trunk. Platform suite, and the commercial suite if `commercial: true`. |
+| `full` | `workflow_dispatch` | Latest release of each line on every PHP its core allows, an update leg per line, plus dev-trunk. |
+| `tag` | tag push | The released tag on the latest release of its line. |
+
+The final job, **ATS result**, always runs and fails if any leg failed. Make `<your job> / ATS result` a required status check to block merging on a red smoke run.
+
+```yaml
+name: ATS
+on:
+  pull_request:
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+  actions: read
+  pull-requests: read
+
+jobs:
+  ats:
+    uses: shopware/github-actions/.github/workflows/ats.yml@main
+    secrets: inherit
+    with:
+      commercial: true
+      lines: |
+        [
+          { "minor": "6.7", "extensionRef": "",      "branches": ["main"],  "tagPattern": "^v?7\\." },
+          { "minor": "6.6", "extensionRef": "6.6.x", "branches": ["6.6.x"], "tagPattern": "^v?6\\." }
+        ]
+```
+
+`lines` lists the Shopware minors your extension supports, newest first:
+
+| Field | Meaning |
+|-------|---------|
+| `minor` | Shopware minor, e.g. `6.7`. The newest released tag of it is resolved on every run. |
+| `extensionRef` | Extension branch for that line. `""` = the default branch. |
+| `branches` | Extension branches whose PRs belong to the line (picks the smoke leg's Shopware version). |
+| `tagPattern` | `grep -E` pattern for the line's release tags. Needed for `tag` mode and the update leg. |
+| `commercialBranch` | SwagCommercial dev branch used when a tag's spec commit cannot be resolved. Default: `trunk` for the first line, `<minor>.x` otherwise. |
+
+The commercial suite needs:
+
+- the `COMMERCIAL_LICENSE_KEY` secret on your repository, and
+- an octo-sts trust policy that lets your repository read SwagCommercial (`octoStsScope`, default `shopware/SwagCommercial`). If the policy restricts `workflow_ref`, it must allow the workflow that calls `ats.yml`.
+
+Optional secrets: `SLACK_WEBHOOK_URL` (the nightly posts a summary; manual runs post with `notify: true`) and `PLAYWRIGHT_TRACES_UPLOAD_ROLE_ARN` (publishes each leg's HTML report to S3).
