@@ -125,7 +125,7 @@ Contributions are welcome! Please feel free to submit a Pull Request.
 | Mode | Default trigger | Legs |
 |------|-----------------|------|
 | `smoke` | `pull_request` | 1: platform suite, latest release of the PR's line, the PR's code. Skipped and reported green when the PR changes no file matching `smokePaths`. |
-| `nightly` | `schedule` | Latest release of each line, plus a dev-trunk platform leg. Platform suite, and the commercial suite if `commercial: true`. A dev-trunk commercial leg is opt-in (`commercialTrunk: true`): it does not run green yet. |
+| `nightly` | `schedule` | Latest release of each line, plus a dev-trunk platform leg. Platform suite, and the commercial suite if `commercial: true` (dev-trunk on SwagCommercial trunk; turn off with `commercialTrunk: false`). |
 | `full` | `workflow_dispatch` | Latest release of each line on every PHP its core allows, an update leg per line, plus dev-trunk. |
 | `tag` | tag push | The released tag on the latest release of its line. |
 
@@ -175,6 +175,6 @@ The commercial suite needs:
 - the `COMMERCIAL_LICENSE_KEY` secret on your repository, and
 - an octo-sts trust policy that lets your repository read SwagCommercial (`octoStsScope`, default `shopware/SwagCommercial`). If the policy restricts `workflow_ref`, it must allow the workflow that calls `ats.yml`.
 
-Each commercial leg runs on `commercialShards` runners (default 4), each with its own shop. On one runner the suite takes about 2 hours, the runner's limit. Every shard uploads its own report.
+The commercial suite covers the happy paths: it skips the `@Extended` tests (`commercialGrepInvert`, empty = all tests). Each commercial leg runs on `commercialShards` runners (default 2, about 45 minutes each), each with its own shop. Every shard uploads its own report. On a SwagCommercial branch such as trunk, the leg first builds SwagCommercial's admin and storefront assets, which only release tags ship.
 
 Optional secrets: `ATS_SLACK_WEBHOOK_URL` (the nightly posts a summary; manual runs post with `notify: true`) and `PLAYWRIGHT_TRACES_UPLOAD_ROLE_ARN` (publishes each leg's HTML report to S3).

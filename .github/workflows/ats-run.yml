@@ -86,6 +86,11 @@ on:
         description: 'Playwright --grep-invert for the platform suite. @FirstRunWizard needs the live Store API, which CI cannot reach.'
         required: false
         default: '@FirstRunWizard'
+      commercialGrepInvert:
+        type: string
+        description: 'Playwright --grep-invert for the commercial suite. Default skips the @Extended tests. Empty = all tests.'
+        required: false
+        default: '@Extended'
       extraOptions:
         type: string
         description: 'Extra Playwright CLI options, e.g. --grep @Checkout'
@@ -138,7 +143,7 @@ on:
         default: ''
       shards:
         type: string
-        description: "Split the suite over this many runners (1-8), each with its own shop. The commercial suite needs it: on one runner it takes about 2 hours, the runner's limit."
+        description: "Split the suite over this many runners (1-8), each with its own shop. All commercial tests take about 2 hours on one runner, the runner's limit."
         required: false
         default: '1'
     secrets:
@@ -392,10 +397,13 @@ jobs:
         env:
           SUITE: ${{ inputs.suite }}
           GREP_INVERT: ${{ inputs.platformGrepInvert }}
+          COMMERCIAL_GREP_INVERT: ${{ inputs.commercialGrepInvert }}
         run: |
           if [ "$SUITE" = "commercial" ]; then
             echo "dir=commercial-tests/tests/acceptance" >> "$GITHUB_OUTPUT"
-            echo "project_args=" >> "$GITHUB_OUTPUT"
+            args=""
+            [ -n "$COMMERCIAL_GREP_INVERT" ] && args="--grep-invert $COMMERCIAL_GREP_INVERT"
+            echo "project_args=$args" >> "$GITHUB_OUTPUT"
           else
             echo "dir=tests/acceptance" >> "$GITHUB_OUTPUT"
             args="--project=Platform"
