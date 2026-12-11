@@ -1,0 +1,544 @@
+# Runs one leg of the Shopware Acceptance Test Suite (ATS) with an extension installed and activated.
+#
+# Boots a real shop (admin + storefront + webserver) on the given Shopware version, installs the
+# calling repository's extension, and runs either the platform ATS (shopware/shopware tests/acceptance)
+# or the commercial ATS (SwagCommercial tests/acceptance, with SwagCommercial installed and licensed).
+#
+# Most extensions call ats.yml, which builds the matrix and calls this workflow once per leg.
+# Call this workflow directly only when you need your own matrix.
+name: ATS leg
+
+on:
+  workflow_call:
+    inputs:
+      extensionName:
+        type: string
+        description: 'Extension (plugin or app) name. Default: the calling repository name.'
+        required: false
+        default: ''
+      suite:
+        type: string
+        description: 'Which ATS to run: platform | commercial'
+        required: false
+        default: 'platform'
+      platformBranch:
+        type: string
+        description: 'Shopware branch or tag to test against, e.g. v6.7.16.1, v6.6.10.31, trunk'
+        required: false
+        default: 'trunk'
+      shopwareFakeVersion:
+        type: string
+        description: 'Shopware version to fake (released tags only, e.g. 6.7.16.1). Empty for trunk.'
+        required: false
+        default: ''
+      phpVersion:
+        type: string
+        description: 'PHP version'
+        required: false
+        default: '8.3'
+      extensionVersion:
+        type: string
+        description: 'Ref of the extension to test. Empty = the ref that triggered the run.'
+        required: false
+        default: ''
+      dependencies:
+        type: string
+        description: 'Additional extensions to install (JSON, setup-extension format). {0} is replaced by the octo-sts token.'
+        required: false
+        default: ''
+      commercialTestsRef:
+        type: string
+        description: 'SwagCommercial ref (branch or SHA) to check out the commercial test suite from. Release tags strip tests/, so use the tag parent commit or a dev branch.'
+        required: false
+        default: ''
+      buildCommercialAssets:
+        type: string
+        description: "commercial suite: 'true' builds SwagCommercial's admin and storefront assets. Needed when it is installed from a branch (e.g. trunk): only release tags ship compiled assets."
+        required: false
+        default: 'false'
+      octoStsScope:
+        type: string
+        description: 'octo-sts scope for the private SwagCommercial checkout (shopware/SwagCommercial or shopware). Its trust policy must allow the calling repository.'
+        required: false
+        default: 'shopware/SwagCommercial'
+      allowInsecureVersions:
+        type: string
+        description: 'Allow installing Shopware versions with known vulnerabilities'
+        required: false
+        default: 'true'
+      scenario:
+        type: string
+        description: "'install' (activate the extension fresh) or 'update' (install the previous release, then update to this ref)"
+        required: false
+        default: 'install'
+      previousTagPattern:
+        type: string
+        description: "update scenario: grep -E pattern for the previous release tags of this line, e.g. '^v4\\.'. Empty = same major as a '<major>.x' ref, else the highest major."
+        required: false
+        default: ''
+      activatePlugin:
+        type: string
+        description: "'true' (normal) or 'false' (baseline: uninstall the extension before the suite, to check whether a failure comes from it)"
+        required: false
+        default: 'true'
+      platformGrepInvert:
+        type: string
+        description: 'Playwright --grep-invert for the platform suite. @FirstRunWizard needs the live Store API, which CI cannot reach.'
+        required: false
+        default: '@FirstRunWizard'
+      commercialGrepInvert:
+        type: string
+        description: 'Playwright --grep-invert for the commercial suite. Default skips the @Extended tests. Empty = all tests.'
+        required: false
+        default: '@Extended'
+      extraOptions:
+        type: string
+        description: 'Extra Playwright CLI options, e.g. --grep @Checkout'
+        required: false
+        default: ''
+      rebuildAdmin:
+        type: string
+        description: "platform suite: rebuild the administration after activation, so the tests run the extension's admin code"
+        required: false
+        default: 'true'
+      compatSuitePath:
+        type: string
+        description: 'Optional: path (in the calling repository) to an extra Playwright suite that runs after the platform suite'
+        required: false
+        default: ''
+      compatAppName:
+        type: string
+        description: 'Optional: app in <compatSuitePath>/app/ to install before the extra suite'
+        required: false
+        default: ''
+      pluginArtifactRunId:
+        type: string
+        description: 'Optional: install the extension build artifact from this run id instead of the branch (install scenario only)'
+        required: false
+        default: ''
+      pluginArtifactName:
+        type: string
+        description: 'Exact artifact name. Required with pluginArtifactRunId.'
+        required: false
+        default: ''
+      artifactWorkflowPath:
+        type: string
+        description: 'The workflow that builds the artifact, e.g. .github/workflows/build.yml. Required with pluginArtifactRunId.'
+        required: false
+        default: ''
+      artifactBranches:
+        type: string
+        description: 'Space-separated branches the artifact run may come from. Empty = the default branch.'
+        required: false
+        default: ''
+      nodeVersion:
+        type: string
+        description: 'Node version for the ATS. The suites target Node 20.'
+        required: false
+        default: '20'
+      nodeOptions:
+        type: string
+        description: "NODE_OPTIONS for the test run, e.g. --no-experimental-strip-types on Node >=22"
+        required: false
+        default: ''
+      shards:
+        type: string
+        description: "Split the suite over this many runners (1-8), each with its own shop. All commercial tests take about 2 hours on one runner, the runner's limit."
+        required: false
+        default: '1'
+    secrets:
+      COMMERCIAL_LICENSE_KEY:
+        description: 'Commercial license key. Required for the commercial suite.'
+        required: false
+      PLAYWRIGHT_TRACES_UPLOAD_ROLE_ARN:
+        description: 'Optional AWS OIDC role to publish the HTML report to S3'
+        required: false
+
+# No workflow-level permissions: the job uses the caller's token (see ats.yml).
+
+jobs:
+  acceptance:
+    name: ATS (${{ inputs.suite }} · PHP ${{ inputs.phpVersion }} · ${{ inputs.platformBranch }}${{ inputs.scenario == 'update' && ' · update' || '' }}${{ inputs.shards != '1' && format(' · {0}/{1}', matrix.shard, inputs.shards) || '' }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Expressions have no range(); an unsupported value fails here.
+        shard: ${{ fromJSON('{"1":[1],"2":[1,2],"3":[1,2,3],"4":[1,2,3,4],"5":[1,2,3,4,5],"6":[1,2,3,4,5,6],"7":[1,2,3,4,5,6,7],"8":[1,2,3,4,5,6,7,8]}')[inputs.shards] }}
+    runs-on: ${{ (github.event.act || !github.event.repository.private) && 'ubuntu-latest' || format('runs-on={0}/runner=sw-amd64', github.run_id) }}
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
+          MYSQL_DATABASE: shopware
+        ports:
+          - 3306:3306
+        options: --health-cmd="mysqladmin ping" --health-interval=5s --health-timeout=2s --health-retries=3
+        volumes:
+          - /dev/shm/mysql:/var/lib/mysql
+    env:
+      EXT: ${{ inputs.extensionName || github.event.repository.name }}
+      SHOPWARE_FAKE_VERSION: ${{ inputs.shopwareFakeVersion }}
+      PLATFORM_BRANCH: ${{ inputs.platformBranch }}
+      # A non-default APP_URL makes the ATS use this shop instead of booting its own.
+      APP_URL: 'http://127.0.0.1:8000/'
+      SHOPWARE_ADMIN_USERNAME: 'admin'
+      SHOPWARE_ADMIN_PASSWORD: 'shopware'
+      MAILPIT_BASE_URL: 'http://127.0.0.1:8025'
+      MAILER_DSN: 'smtp://127.0.0.1:1025'
+      REDIS_URL: 'redis://127.0.0.1:6379'
+      SHOPWARE_HTTP_CACHE_ENABLED: '0'
+      SHOPWARE_DISABLE_UPDATE_CHECK: 'true'
+      BLUE_GREEN_DEPLOYMENT: '1'
+      ENABLE_SERVICES: '0'
+      # setup-shopware's allow-insecure-versions sets the legacy audit.block-insecure, which Composer
+      # ignores once composer.json has a policy section (6.7.17.0 does). The env switch covers both.
+      COMPOSER_NO_SECURITY_BLOCKING: ${{ inputs.allowInsecureVersions == 'true' && '1' || '0' }}
+      SHARD: ${{ inputs.shards != '1' && format('{0}/{1}', matrix.shard, inputs.shards) || '' }}
+      # Names this leg (and shard) in artifact names and the report path.
+      LEG: ${{ inputs.suite }}-${{ inputs.platformBranch }}-php${{ inputs.phpVersion }}-${{ inputs.scenario }}${{ inputs.shards != '1' && format('-shard{0}', matrix.shard) || '' }}
+      # The shop is always installed as en-GB/EUR. LANG sets what the ATS process expects:
+      # the platform specs assert en-GB facts (Pound, United Kingdom), the commercial specs assert EUR.
+      LANG: ${{ inputs.suite == 'commercial' && 'en-DE.UTF-8' || 'en-GB.UTF-8' }}
+    steps:
+      - name: Start redis
+        run: docker run --name redis -p 6379:6379 -d redis:alpine
+
+      - name: Start mailpit
+        run: docker run --name mailpit -p 1025:1025 -p 8025:8025 -d axllent/mailpit
+
+      - uses: shopware/octo-sts-action@main
+        if: inputs.dependencies != '' && !github.event.act
+        id: octo-sts
+        with:
+          scope: ${{ inputs.octoStsScope }}
+          identity: ${{ github.event.repository.name }}
+
+      # The admin build peaks at ~2 GB, right at Node's default heap limit.
+      - name: Setup Shopware + install extension
+        uses: shopware/github-actions/setup-extension@main
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        with:
+          shopwareVersion: ${{ inputs.platformBranch }}
+          allow-insecure-versions: ${{ inputs.allowInsecureVersions }}
+          phpVersion: ${{ inputs.phpVersion }}
+          mysqlVersion: 'skip'
+          env: 'prod'
+          install: true
+          install-admin: true
+          install-storefront: true
+          extensionName: ${{ env.EXT }}
+          extensionRef: ${{ inputs.extensionVersion }}
+          extraRepositories: |-
+            [
+              {
+                "type": "path",
+                "url": "custom/plugins/*",
+                "options": {
+                  "symlink": true
+                }
+              }
+            ]
+          dependencies: ${{ inputs.dependencies != '' && format(inputs.dependencies, (github.event.act && secrets.GITHUB_TOKEN || steps.octo-sts.outputs.token)) || '[]' }}
+
+      # Swap the branch code for a build artifact, so the leg tests exactly what gets released.
+      # A run id alone is not trust: anyone who can dispatch the caller could point it at a PR build
+      # that then runs with the caller's secrets. So the producing run must be the named build
+      # workflow, a push to an allowed branch, successful, and the artifact name must be exact.
+      - name: Install the build artifact instead of the branch
+        if: ${{ inputs.pluginArtifactRunId != '' && inputs.scenario != 'update' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ARTIFACT_RUN_ID: ${{ inputs.pluginArtifactRunId }}
+          ARTIFACT_NAME: ${{ inputs.pluginArtifactName }}
+          ALLOWED_WORKFLOW_PATH: ${{ inputs.artifactWorkflowPath }}
+          ALLOWED_BRANCHES: ${{ inputs.artifactBranches || github.event.repository.default_branch }}
+        run: |
+          case "$ARTIFACT_RUN_ID" in ''|*[!0-9]*) echo "::error::pluginArtifactRunId must be a numeric run id"; exit 1 ;; esac
+          [ -n "$ARTIFACT_NAME" ] || { echo "::error::pluginArtifactName is required with pluginArtifactRunId"; exit 1; }
+          [ -n "$ALLOWED_WORKFLOW_PATH" ] || { echo "::error::artifactWorkflowPath is required with pluginArtifactRunId"; exit 1; }
+          meta=$(gh api "repos/$REPO/actions/runs/$ARTIFACT_RUN_ID" --jq '[.path, .event, .head_branch, .conclusion] | @tsv') \
+            || { echo "::error::could not read run $ARTIFACT_RUN_ID"; exit 1; }
+          IFS=$'\t' read -r run_path run_event run_branch run_concl <<< "$meta"
+          [ "$run_path" = "$ALLOWED_WORKFLOW_PATH" ] || { echo "::error::run $ARTIFACT_RUN_ID is from '$run_path', expected '$ALLOWED_WORKFLOW_PATH'"; exit 1; }
+          [ "$run_event" = "push" ] || { echo "::error::run $ARTIFACT_RUN_ID was triggered by '$run_event', expected push"; exit 1; }
+          case " $ALLOWED_BRANCHES " in *" $run_branch "*) ;; *) echo "::error::run $ARTIFACT_RUN_ID ran on '$run_branch', allowed: $ALLOWED_BRANCHES"; exit 1 ;; esac
+          [ "$run_concl" = "success" ] || { echo "::error::run $ARTIFACT_RUN_ID concluded '$run_concl'"; exit 1; }
+          echo "Provenance OK: $run_path · $run_event · $run_branch · $run_concl"
+          rm -rf /tmp/plugin-artifact /tmp/plugin-extracted; mkdir -p /tmp/plugin-artifact
+          gh run download "$ARTIFACT_RUN_ID" -R "$REPO" -n "$ARTIFACT_NAME" -D /tmp/plugin-artifact
+          manifest=$(find /tmp/plugin-artifact -maxdepth 4 -name composer.json | head -1)
+          if [ -z "$manifest" ]; then
+            zip=$(find /tmp/plugin-artifact -name '*.zip' | head -1)
+            [ -n "$zip" ] || { echo "::error::the artifact has neither a plugin tree (composer.json) nor a .zip"; exit 1; }
+            unzip -q "$zip" -d /tmp/plugin-extracted
+            manifest=$(find /tmp/plugin-extracted -maxdepth 4 -name composer.json | head -1)
+          fi
+          [ -n "$manifest" ] || { echo "::error::no composer.json found in the artifact"; exit 1; }
+          root=$(dirname "$manifest")
+          symfony console plugin:uninstall "$EXT" || true
+          rm -rf "custom/plugins/$EXT"
+          cp -r "$root" "custom/plugins/$EXT"
+
+      - name: Activate the extension (install scenario)
+        if: ${{ inputs.scenario != 'update' }}
+        run: |
+          symfony console plugin:refresh
+          symfony console plugin:install --activate "$EXT"
+
+      # setup-extension has already installed the current code, so uninstall it first; otherwise the
+      # previous release's install is skipped and the update has nothing to do. Merchants update by
+      # uploading the zip, so the update runs without Composer.
+      - name: Install the previous release, then update to this ref (update scenario)
+        if: ${{ inputs.scenario == 'update' }}
+        env:
+          EXT_REF: ${{ inputs.extensionVersion }}
+          TAG_PATTERN: ${{ inputs.previousTagPattern }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config --global url."https://x-access-token:${GH_TOKEN}@github.com/".insteadOf "https://github.com/"
+          git -C "custom/plugins/$EXT" fetch --tags --force --unshallow 2>/dev/null || git -C "custom/plugins/$EXT" fetch --tags --force
+          CURRENT=$(git -C "custom/plugins/$EXT" rev-parse HEAD)
+          if [ -z "$TAG_PATTERN" ]; then
+            case "$EXT_REF" in
+              [0-9]*.x) MAJOR="${EXT_REF%%.x}" ;;
+              *) MAJOR=$(git -C "custom/plugins/$EXT" tag | sed -nE 's/^v?([0-9]+)\..*/\1/p' | sort -n | tail -n1) ;;
+            esac
+            TAG_PATTERN="^v?${MAJOR}\."
+          fi
+          PREV=$(git -C "custom/plugins/$EXT" tag --sort=-v:refname | grep -E "$TAG_PATTERN" | head -n1)
+          [ -n "$PREV" ] || { echo "::error::no previous release tag matches '$TAG_PATTERN'"; exit 1; }
+          echo "Baseline $PREV -> update to $CURRENT"
+          symfony console plugin:uninstall "$EXT"
+          composer remove "$(composer -d "custom/plugins/$EXT" config name)" --no-interaction
+          git -C "custom/plugins/$EXT" checkout --quiet "$PREV"
+          rm -rf var/cache/*
+          symfony console plugin:refresh
+          symfony console plugin:install --activate "$EXT"
+          git -C "custom/plugins/$EXT" checkout --quiet "$CURRENT"
+          rm -rf var/cache/*
+          symfony console plugin:refresh
+          symfony console plugin:update "$EXT"
+
+      # Release tags ship SwagCommercial's compiled admin and storefront assets; branches do not
+      # (they are gitignored and built when the zip is packed). Without them the B2B admin modules and
+      # storefront scripts are missing and nearly every commercial test fails.
+      - name: Install shopware-cli (SwagCommercial from a branch)
+        if: ${{ inputs.suite == 'commercial' && inputs.buildCommercialAssets == 'true' }}
+        uses: shopware/shopware-cli-action@v3
+
+      - name: Build SwagCommercial assets (SwagCommercial from a branch)
+        if: ${{ inputs.suite == 'commercial' && inputs.buildCommercialAssets == 'true' }}
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: shopware-cli extension build "$(readlink -f custom/plugins/SwagCommercial)"
+
+      - name: Activate SwagCommercial + set license
+        if: ${{ inputs.suite == 'commercial' }}
+        env:
+          LICENSE_KEY: ${{ secrets.COMMERCIAL_LICENSE_KEY }}
+        run: |
+          [ -n "$LICENSE_KEY" ] || { echo "::error::COMMERCIAL_LICENSE_KEY is not set on this repository"; exit 1; }
+          symfony console plugin:install --activate SwagCommercial
+          symfony console commercial:license:set localhost "$LICENSE_KEY"
+
+      - name: Publish the built SwagCommercial assets
+        if: ${{ inputs.suite == 'commercial' && inputs.buildCommercialAssets == 'true' }}
+        run: |
+          symfony console assets:install
+          symfony console theme:compile
+          symfony console cache:clear
+
+      # setup-extension builds the admin before the extension is active, so the served JS lacks the
+      # extension's admin code. Commercial skips this: its B2B sub-bundles cannot be rebuilt here.
+      - name: Rebuild assets with the extension active (platform suite)
+        if: ${{ inputs.suite != 'commercial' && inputs.rebuildAdmin == 'true' }}
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: |
+          symfony console bundle:dump
+          composer run build:js:admin
+          symfony console assets:install
+          symfony console cache:clear
+
+      - name: Start webserver
+        id: webserver
+        env:
+          SYMFONY_DAEMON: '1'
+          SYMFONY_NO_TLS: '1'
+          SYMFONY_ALLOW_HTTP: '1'
+          SYMFONY_PORT: '8000'
+          SYMFONY_ALLOW_ALL_IP: '1'
+        run: symfony server:start
+
+      - name: Checkout SwagCommercial test suite (commercial suite)
+        if: ${{ inputs.suite == 'commercial' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: shopware/SwagCommercial
+          ref: ${{ inputs.commercialTestsRef }}
+          token: ${{ steps.octo-sts.outputs.token }}
+          path: commercial-tests
+
+      # The commercial ATS authenticates with an integration from .env, not the admin user.
+      - name: Prepare commercial ATS environment (commercial suite)
+        if: ${{ inputs.suite == 'commercial' }}
+        run: |
+          echo "APP_URL=${APP_URL}" >> commercial-tests/tests/acceptance/.env
+          symfony console integration:create AcceptanceTest --admin >> commercial-tests/tests/acceptance/.env
+
+      - name: Baseline — uninstall the extension
+        if: ${{ inputs.activatePlugin == 'false' }}
+        run: |
+          symfony console plugin:uninstall "$EXT" || true
+          symfony console cache:clear || true
+
+      - name: Resolve ATS directory + project
+        id: ats
+        env:
+          SUITE: ${{ inputs.suite }}
+          GREP_INVERT: ${{ inputs.platformGrepInvert }}
+          COMMERCIAL_GREP_INVERT: ${{ inputs.commercialGrepInvert }}
+        run: |
+          if [ "$SUITE" = "commercial" ]; then
+            echo "dir=commercial-tests/tests/acceptance" >> "$GITHUB_OUTPUT"
+            args=""
+            [ -n "$COMMERCIAL_GREP_INVERT" ] && args="--grep-invert $COMMERCIAL_GREP_INVERT"
+            echo "project_args=$args" >> "$GITHUB_OUTPUT"
+          else
+            echo "dir=tests/acceptance" >> "$GITHUB_OUTPUT"
+            args="--project=Platform"
+            [ -n "$GREP_INVERT" ] && args="$args --grep-invert $GREP_INVERT"
+            echo "project_args=$args" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ inputs.nodeVersion }}
+
+      - name: Install ATS dependencies
+        working-directory: ${{ steps.ats.outputs.dir }}
+        run: npm ci
+
+      # Older suites pin a Playwright whose --with-deps asks for libasound2, which Ubuntu 24.04 renamed.
+      # Install the system deps with a current Playwright, then the suite's own browser binary.
+      - name: Install Playwright system deps
+        run: npx --yes playwright@latest install-deps chromium
+      - name: Install Playwright browser binary (suite version)
+        working-directory: ${{ steps.ats.outputs.dir }}
+        run: npx playwright install chromium
+
+      - name: Run the acceptance test suite
+        working-directory: ${{ steps.ats.outputs.dir }}
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: results.json
+          NODE_OPTIONS: ${{ inputs.nodeOptions }}
+          # Passed as data and word-split into arguments, never evaluated as shell code.
+          PROJECT_ARGS: ${{ steps.ats.outputs.project_args }}
+          EXTRA_OPTIONS: ${{ inputs.extraOptions }}
+        run: |
+          read -r -a project_args <<< "$PROJECT_ARGS"
+          read -r -a extra_options <<< "$EXTRA_OPTIONS"
+          shard_args=()
+          [ -n "$SHARD" ] && shard_args=(--shard="$SHARD")
+          npx playwright test "${project_args[@]}" "${extra_options[@]}" "${shard_args[@]}" --workers=1 --reporter=list,html,json
+
+      # Optional extra suite from the calling repository (e.g. an app-compatibility check). Runs after
+      # the platform suite, also when that suite failed. With shards, only on the first one.
+      - name: Checkout extra suite
+        id: compat-checkout
+        if: ${{ !cancelled() && matrix.shard == 1 && inputs.compatSuitePath != '' && steps.webserver.outcome == 'success' && inputs.suite != 'commercial' && inputs.activatePlugin != 'false' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: compat-suite
+          sparse-checkout: ${{ inputs.compatSuitePath }}
+
+      - name: Install the extra suite's test app
+        id: compat-app
+        if: ${{ !cancelled() && steps.compat-checkout.outcome == 'success' }}
+        env:
+          SUITE_PATH: ${{ inputs.compatSuitePath }}
+          APP_NAME: ${{ inputs.compatAppName }}
+        run: |
+          if [ -n "$APP_NAME" ]; then
+            cp -R "compat-suite/$SUITE_PATH/app/$APP_NAME" custom/apps/
+            symfony console app:install --activate --force "$APP_NAME"
+            symfony console theme:compile
+            symfony console cache:clear
+          fi
+
+      - name: Run the extra suite
+        if: ${{ !cancelled() && steps.compat-app.outcome == 'success' }}
+        working-directory: compat-suite/${{ inputs.compatSuitePath }}
+        env:
+          NODE_OPTIONS: ${{ inputs.nodeOptions }}
+        run: |
+          npm ci
+          npx playwright install chromium
+          npx playwright test --reporter=list,html
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.compat-app.outcome == 'success' }}
+        with:
+          name: ats-extra-${{ inputs.platformBranch }}-php${{ inputs.phpVersion }}-${{ inputs.scenario }}
+          path: |
+            compat-suite/${{ inputs.compatSuitePath }}/playwright-report/
+            compat-suite/${{ inputs.compatSuitePath }}/test-results/
+          retention-days: 3
+        continue-on-error: true
+
+      # A storefront 500 shows up in Playwright only as a timeout; the exception is in var/log.
+      - name: Dump shop error log on failure
+        if: failure()
+        run: |
+          shopt -s nullglob globstar
+          for f in var/log/*.log var/log/**/*.log; do
+            echo "::group::$f"
+            grep -aiE "CRITICAL|\.ERROR|Uncaught|Exception|Fatal|Stack trace|subscription" "$f" 2>/dev/null | tail -150
+            echo "::endgroup::"
+          done
+        continue-on-error: true
+
+      - name: Upload results JSON
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ats-results-${{ env.LEG }}
+          path: ${{ steps.ats.outputs.dir }}/results.json
+          retention-days: 3
+        continue-on-error: true
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ats-${{ env.LEG }}
+          path: ${{ steps.ats.outputs.dir }}/test-results/
+          retention-days: 3
+        continue-on-error: true
+
+      - name: Configure AWS credentials for report upload
+        id: aws-report
+        if: always()
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        continue-on-error: true
+        with:
+          aws-region: eu-central-1
+          role-session-name: gha-ats-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
+          role-to-assume: ${{ secrets.PLAYWRIGHT_TRACES_UPLOAD_ROLE_ARN }}
+
+      - name: Upload HTML report to S3 and publish URL
+        if: always() && steps.aws-report.outcome == 'success'
+        env:
+          REPORT_DIR: ${{ steps.ats.outputs.dir }}/playwright-report
+          DOMAIN: ${{ vars.PLAYWRIGHT_TRACES_DOMAIN }}
+        run: |
+          set -euo pipefail
+          [ -f "${REPORT_DIR}/index.html" ] || { echo "No HTML report at ${REPORT_DIR}"; exit 0; }
+          DEST="playwright-reports/${GITHUB_REPOSITORY##*/}/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${LEG}-$(openssl rand -hex 6)"
+          aws s3 cp "${REPORT_DIR}" "s3://shopware-ci-playwright-traces/${DEST}/" --recursive
+          DOMAIN="${DOMAIN:-shopware-ci-playwright-traces.s3.eu-central-1.amazonaws.com}"
+          URL="https://${DOMAIN}/${DEST}/index.html"
+          echo "Report URL: ${URL}"
+          printf '## Playwright HTML report — %s\n\n- [View report](%s)\n' "$LEG" "$URL" >> "$GITHUB_STEP_SUMMARY"
