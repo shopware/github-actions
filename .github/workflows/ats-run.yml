@@ -191,6 +191,9 @@ jobs:
       SHOPWARE_DISABLE_UPDATE_CHECK: 'true'
       BLUE_GREEN_DEPLOYMENT: '1'
       ENABLE_SERVICES: '0'
+      # setup-shopware's allow-insecure-versions sets the legacy audit.block-insecure, which Composer
+      # ignores once composer.json has a policy section (6.7.17.0 does). The env switch covers both.
+      COMPOSER_NO_SECURITY_BLOCKING: ${{ inputs.allowInsecureVersions == 'true' && '1' || '0' }}
       SHARD: ${{ inputs.shards != '1' && format('{0}/{1}', matrix.shard, inputs.shards) || '' }}
       # Names this leg (and shard) in artifact names and the report path.
       LEG: ${{ inputs.suite }}-${{ inputs.platformBranch }}-php${{ inputs.phpVersion }}-${{ inputs.scenario }}${{ inputs.shards != '1' && format('-shard{0}', matrix.shard) || '' }}
