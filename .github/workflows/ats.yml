@@ -347,7 +347,9 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare.outputs.platform) }}
     uses: shopware/github-actions/.github/workflows/ats-run.yml@feat/extension-ats-workflow
-    secrets: inherit
+    # Only what the worker uses; the platform suite needs no license key.
+    secrets:
+      PLAYWRIGHT_TRACES_UPLOAD_ROLE_ARN: ${{ secrets.PLAYWRIGHT_TRACES_UPLOAD_ROLE_ARN }}
     with:
       extensionName: ${{ inputs.extensionName }}
       suite: platform
@@ -371,7 +373,9 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare.outputs.commercial) }}
     uses: shopware/github-actions/.github/workflows/ats-run.yml@feat/extension-ats-workflow
-    secrets: inherit
+    secrets:
+      COMMERCIAL_LICENSE_KEY: ${{ secrets.COMMERCIAL_LICENSE_KEY }}
+      PLAYWRIGHT_TRACES_UPLOAD_ROLE_ARN: ${{ secrets.PLAYWRIGHT_TRACES_UPLOAD_ROLE_ARN }}
     with:
       extensionName: ${{ inputs.extensionName }}
       suite: commercial
