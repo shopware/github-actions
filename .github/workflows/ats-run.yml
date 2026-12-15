@@ -133,7 +133,7 @@ on:
         default: ''
       nodeVersion:
         type: string
-        description: 'Node version for the ATS. The suites target Node 20.'
+        description: 'Node version for the Shopware build and the ATS. The suites target Node 20.'
         required: false
         default: '20'
       nodeOptions:
@@ -223,6 +223,9 @@ jobs:
           shopwareVersion: ${{ inputs.platformBranch }}
           allow-insecure-versions: ${{ inputs.allowInsecureVersions }}
           phpVersion: ${{ inputs.phpVersion }}
+          # The Shopware build (npm ci for the Administration and Storefront) runs on the same Node as the
+          # tests. Core trunk's lock files need the npm of a newer Node than 20.
+          node-version: ${{ inputs.nodeVersion }}
           mysqlVersion: 'skip'
           env: 'prod'
           install: true
