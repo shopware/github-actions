@@ -30,6 +30,14 @@ A collection of reusable GitHub Actions and Workflows for Shopware extensions an
 | [build-zip](build-zip/) | Builds the extension zip and validates it | [README](build-zip/README.md) |
 | [store-release](store-release/) | Builds the extension and uploads it to the Shopware Store | [README](store-release/README.md) |
 
+### AI
+
+| Action | Description | Link |
+|--------|-------------|------|
+| [bedrock-assume-role](bedrock-assume-role/) | Assumes an AWS role for Bedrock with the owning team as a session tag | [README](bedrock-assume-role/README.md) |
+| [bedrock-claude-code](bedrock-claude-code/) | Exports Claude Code's environment variables for Amazon Bedrock | [README](bedrock-claude-code/README.md) |
+| [bedrock-codex](bedrock-codex/) | Writes Codex's config.toml entries for Amazon Bedrock | [README](bedrock-codex/README.md) |
+
 ### Setup & Configuration
 
 | Action | Description | Link |

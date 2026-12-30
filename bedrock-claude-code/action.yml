@@ -1,0 +1,28 @@
+name: "Bedrock Credentials for Claude Code"
+description: "Exports the environment variables Claude Code needs to run against Amazon Bedrock. Assumes the calling workflow already holds ambient AWS credentials (e.g. via aws-actions/configure-aws-credentials) — this action does not assume a role itself."
+author: "shopware AG"
+branding:
+  color: "blue"
+  icon: "key"
+
+inputs:
+  model:
+    description: "Value for ANTHROPIC_MODEL — a Bedrock inference-profile id (e.g. 'eu.anthropic.claude-sonnet-5') or an application-inference-profile ARN."
+    required: false
+    default: "eu.anthropic.claude-sonnet-5"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Export Claude Code Bedrock environment
+      shell: bash
+      env:
+        INPUT_MODEL: "${{ inputs.model }}"
+      run: |
+        if [[ -z "${AWS_ACCESS_KEY_ID:-}" && -z "${AWS_BEARER_TOKEN_BEDROCK:-}" ]]; then
+          echo "::error::No ambient AWS credentials found. Run aws-actions/configure-aws-credentials (or export AWS_BEARER_TOKEN_BEDROCK) before this action." >&2
+          exit 1
+        fi
+
+        echo "CLAUDE_CODE_USE_BEDROCK=1" >> "$GITHUB_ENV"
+        echo "ANTHROPIC_MODEL=${INPUT_MODEL}" >> "$GITHUB_ENV"
